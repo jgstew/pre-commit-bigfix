@@ -83,10 +83,11 @@ def codes_in(lines):
 
 
 def test_every_analyzer_rule_is_mapped():
-    """A rule the analyzer reports and this hook does not know is a dropped
-    finding: _report would raise on the lookup, so this fails loudly here.
+    """Every analyzer rule has a code of its own in CODES.
 
-    first, with the name of whatever was added.
+    An unmapped rule is printed only under the E699/W699 fallback, so a
+    release must not ship with one: this fails loudly here first, with the
+    name of whatever was added.
     """
     from bigfix_relevance_analyzer.lint import RULES
 
@@ -625,7 +626,7 @@ def test_a_rel_fix_is_written_with_no_schema_to_check(tmp_path, capsys):
 
 def test_every_fixable_rule_is_mapped():
     """Each auto-fixed line is coded from CODES[edit.rule], so a rule the fixer
-    can emit and this hook does not map would raise mid-report.
+    can emit and this hook does not map would be reported only as E699/W699.
 
     TextEdit.rule
     is the analyzer's checker-code-to-rule table, with anything unlisted
@@ -786,3 +787,64 @@ def test_auto_fix_edit_under_an_unknown_rule_is_reported(tmp_path, monkeypatch):
     _, fixed, refused, _ = linter._auto_fix(path, [finding], None, guard=False)
     assert refused == []
     assert fixed == [(5, "W699", "x -> y (some-future-rule)")]
+
+
+def test_guard_message_codes_an_unknown_rule(tmp_path, monkeypatch):
+    """The E615 refusal names the codes of the fixes it did not write: an
+    unknown rule's fix is named by its fallback code, not a KeyError.
+    """
+    from types import SimpleNamespace
+
+    from bigfix_relevance_analyzer.lint import Severity
+
+    path = write(tmp_path, bes('exists file "x"'))
+    edit = SimpleNamespace(rule="some-future-rule", start=0, end=1, replacement="y")
+    autofix = SimpleNamespace(original="x", fixed="y", edits=[edit])
+    fix = SimpleNamespace(path=path, line=5, autofix=autofix)
+    finding = _unknown_finding(path, Severity.ERROR)
+    finding.autofix = autofix
+    plan = SimpleNamespace(
+        applied=[fix],
+        unapplied=[],
+        findings=[finding],
+        changed=True,
+        original=b"",
+        fixed=b"",
+        original_findings=[finding],
+    )
+    monkeypatch.setattr(linter, "plan_fix", lambda path, config: plan)
+    monkeypatch.setattr(
+        linter.bes_common, "schema_regression", lambda *args: ["it broke"]
+    )
+    _, fixed, refused, _ = linter._auto_fix(path, [finding], None, guard=True)
+    assert fixed == []
+    assert refused[0][1] == linter.GUARD_CODE
+    assert refused[0][2].startswith("auto-fix (E699) not written")
+
+
+@pytest.mark.parametrize(
+    ("disable", "status", "left"),
+    [
+        pytest.param("E699", 1, ["W699"], id="E699"),
+        pytest.param("W699", 1, ["E699"], id="W699"),
+        pytest.param("E699,W699", 0, [], id="both"),
+    ],
+)
+def test_fallback_codes_can_be_disabled(
+    tmp_path, capsys, monkeypatch, disable, status, left
+):
+    """A downstream repo whose newer analyzer reports a rule this release does
+    not know can switch it off until the hook catches up.
+    """
+    from bigfix_relevance_analyzer.lint import Severity
+
+    path = write(tmp_path, bes('exists file "x"'))
+    findings = [
+        _unknown_finding(path, Severity.ERROR, line=3),
+        _unknown_finding(path, Severity.WARNING, line=4),
+    ]
+    monkeypatch.setattr(linter, "lint_paths", lambda paths, config: findings)
+    assert linter.main([path, "--strict", "--disable", disable]) == status
+    out = capsys.readouterr().out
+    assert codes_in(out.splitlines()) == left
+    assert "ignoring unknown" not in out

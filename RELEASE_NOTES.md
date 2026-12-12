@@ -8,7 +8,8 @@
   `bigfix-relevance-analyzer` reports a rule this release has no code for.
   The finding is printed under `E699` (an error) or `W699` (a warning), with
   the analyzer's own rule name at the end of the line, and the findings after
-  it are still printed. This repo's own tests still fail on an unmapped rule,
+  it are still printed. `--disable E699` or `--disable W699` drops them until
+  a release maps the rule. This repo's own tests still fail on an unmapped rule,
   so a release never ships with one. (#59)
 - `bes-schema-validate` caps its exit code at 255. It exits with the number
   of files that failed, and an exit status is 8 bits, so 256 failures (or
