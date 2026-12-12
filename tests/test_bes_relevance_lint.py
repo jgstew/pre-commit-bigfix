@@ -695,3 +695,94 @@ def test_auto_fix_yes_over_several_named_files(tmp_path, capsys):
         out[2] == f"{last}:1: [W602] auto-fixed: setting -> settings (plural-preferred)"
     )
     assert FOOTER.format(2) in out
+
+
+# --- an analyzer rule missing from CODES (#59) --------------------------------
+# A newer analyzer than this hook was released against can report a rule CODES
+# does not name. test_every_analyzer_rule_is_mapped catches that in this repo's
+# CI; downstream it must be reported, not crash the hook.
+
+
+def _unknown_finding(path, severity, rule="some-future-rule", line=5):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        code=rule,
+        path=path,
+        line=line,
+        severity=severity,
+        message="a rule this hook does not know",
+        autofix=None,
+        site=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("severity", "code", "label"),
+    [("WARNING", "W699", "warning: "), ("ERROR", "E699", "")],
+)
+def test_unknown_rule_is_reported_not_raised(tmp_path, capsys, severity, code, label):
+    from bigfix_relevance_analyzer.lint import Severity
+
+    finding = _unknown_finding("x.bes", getattr(Severity, severity))
+    errors, warnings = linter._report([finding])
+    out = capsys.readouterr().out
+    assert out == (
+        f"x.bes:5: [{code}] {label}a rule this hook does not know "
+        "(some-future-rule)\n"
+    )
+    assert (errors, warnings) == ((0, 1) if severity == "WARNING" else (1, 0))
+
+
+def test_findings_after_an_unknown_rule_still_print(tmp_path, capsys, monkeypatch):
+    from bigfix_relevance_analyzer.lint import Severity
+
+    path = write(tmp_path, bes('exists file "x"'))
+    findings = [
+        _unknown_finding(path, Severity.ERROR, line=3),
+        _unknown_finding(path, Severity.ERROR, rule="type-error", line=5),
+    ]
+    monkeypatch.setattr(linter, "lint_paths", lambda paths, config: findings)
+    status = linter.main([path])
+    out = capsys.readouterr().out.splitlines()
+    assert status == 1
+    assert out[0].startswith(f"{path}:3: [E699] ")
+    assert out[1].startswith(f"{path}:5: [E603] ")
+
+
+def test_fallback_codes_are_not_analyzer_codes():
+    assert {"E699", "W699"}.isdisjoint(linter.CODES.values())
+
+
+def test_auto_fix_edit_under_an_unknown_rule_is_reported(tmp_path, monkeypatch):
+    """--auto-fix reports each written edit under its rule's code: an edit
+    whose rule CODES does not name gets the same fallback, not a KeyError.
+    """
+    from types import SimpleNamespace
+
+    from bigfix_relevance_analyzer.lint import Severity
+
+    path = write(tmp_path, bes('exists file "x"'))
+    edit = SimpleNamespace(rule="some-future-rule", start=0, end=1, replacement="y")
+    autofix = SimpleNamespace(original="x", fixed="y", edits=[edit])
+    fix = SimpleNamespace(path=path, line=5, autofix=autofix)
+    finding = _unknown_finding(path, Severity.WARNING)
+    finding.autofix = autofix
+    plan = SimpleNamespace(
+        applied=[fix],
+        unapplied=[],
+        findings=[finding],
+        changed=True,
+        original=b"",
+        fixed=b"",
+        original_findings=[finding],
+    )
+    monkeypatch.setattr(linter, "plan_fix", lambda path, config: plan)
+    monkeypatch.setattr(
+        linter,
+        "write_fix",
+        lambda plan: SimpleNamespace(applied=[fix], unapplied=[], findings=[]),
+    )
+    _, fixed, refused, _ = linter._auto_fix(path, [finding], None, guard=False)
+    assert refused == []
+    assert fixed == [(5, "W699", "x -> y (some-future-rule)")]

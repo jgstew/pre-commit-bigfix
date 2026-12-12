@@ -152,3 +152,23 @@ def test_mixed_run_counts_only_invalid_files(tmp_path):
     files += [str(p) for p, _ in BAD_SITE_FILES]
     files += [str(sitemap), str(EXAMPLES / "example-test.bes")]
     assert hook.main(files) == len(BAD_SITE_FILES)
+
+
+# --- exit code is capped at 255 (#43) -----------------------------------------
+# An exit status is 8 bits: 256 failed files would otherwise exit 0 and
+# pre-commit would show Passed.
+
+
+@pytest.mark.parametrize("count", [254, 255, 256, 300, 512])
+def test_failure_count_is_capped_at_255(monkeypatch, count):
+    monkeypatch.setattr(hook, "check_file", lambda filename, schemas: True)
+    expected = min(count, 255)
+    assert hook.main([f"f{i}.bes" for i in range(count)]) == expected
+
+
+@pytest.mark.parametrize("count", [1, 255, 256, 300])
+def test_no_bundled_schemas_count_is_capped_at_255(monkeypatch, count):
+    from pre_commit_bigfix import bes_common
+
+    monkeypatch.setattr(bes_common, "_bundled_schemas", lambda module: [])
+    assert hook.main([f"f{i}.bes" for i in range(count)]) == min(count, 255)
