@@ -72,6 +72,10 @@ Checks:
           `concatenation "<sep>" of (...)` or a tighter filter
     W607  a relevance-tagged markdown code fence that is never closed, so its
           relevance was not linted (markdown only; never from a BES file)
+    E699  an analyzer error rule this hook has no code for (the installed
+          analyzer is newer than this release); the analyzer's own rule name
+          is still printed at the end of the line
+    W699  the same, for an analyzer warning rule
 
 E-codes fail the hook; warnings fail only under --strict.
 
@@ -180,6 +184,26 @@ CODES = {
     "plural-substitution": "W606",
     "unterminated-code-fence": "W607",
 }
+
+# What a rule CODES does not name is reported under, by its severity: a newer
+# analyzer than this hook was released against can report one.
+# test_every_analyzer_rule_is_mapped keeps that out of this repo's releases;
+# downstream it is still printed (with the analyzer's own name in the tail)
+# rather than crashing the hook partway through a batch. (#59)
+UNKNOWN_ERROR_CODE = "E699"
+UNKNOWN_WARNING_CODE = "W699"
+
+
+def _code(rule, severity=None):
+    """The E-/W-code to print for analyzer `rule`, with a fallback for a rule
+    CODES does not name: W699 for a warning, else E699.
+    """
+    if rule in CODES:
+        return CODES[rule]
+    if severity is Severity.WARNING:
+        return UNKNOWN_WARNING_CODE
+    return UNKNOWN_ERROR_CODE
+
 
 # The hook's own code, not an analyzer rule: an --auto-fix the analyzer
 # planned that was not written because it would turn a BES.xsd-valid file
@@ -309,7 +333,7 @@ def _report(findings, not_fixed=None):
     # rewrite, so print it once per statement rather than once per finding.
     suggested = set()
     for finding in findings:
-        code = CODES[finding.code]
+        code = _code(finding.code, finding.severity)
         where = f"{finding.path}:{finding.line}"
         label = "warning: " if finding.severity is Severity.WARNING else ""
         print(f"{where}: [{code}] {label}{finding.message} ({finding.code})")
@@ -346,6 +370,8 @@ def _auto_fix(path, findings, config, guard):
     """
     if not any(getattr(finding, "autofix", None) for finding in findings):
         return findings, [], [], {}
+    # An edit carries its rule but not its severity; the findings carry both.
+    severity = {finding.code: finding.severity for finding in findings}
     plan = plan_fix(path, config)
     applied, unapplied, findings = plan.applied, plan.unapplied, plan.findings
     refused = []
@@ -361,7 +387,11 @@ def _auto_fix(path, findings, config, guard):
         if errors:
             codes = ", ".join(
                 sorted(
-                    {CODES[edit.rule] for fix in applied for edit in fix.autofix.edits}
+                    {
+                        _code(edit.rule, severity.get(edit.rule))
+                        for fix in applied
+                        for edit in fix.autofix.edits
+                    }
                 )
             )
             refused.append(
@@ -397,7 +427,7 @@ def _auto_fix(path, findings, config, guard):
     fixed = [
         (
             fix.line + len(_LINE_BREAK.findall(fix.autofix.original, 0, edit.start)),
-            CODES[edit.rule],
+            _code(edit.rule, severity.get(edit.rule)),
             (
                 f"{fix.autofix.original[edit.start : edit.end]} -> {edit.replacement} "
                 f"({edit.rule})"

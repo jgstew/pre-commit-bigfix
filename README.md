@@ -127,7 +127,7 @@ sites, exclude them:
 
 Files that pass print nothing. Each error is printed as `path:line: message`,
 or `path: message` when there is no line number, and the exit code is the
-number of files that failed:
+number of files that failed, capped at 255 (255 means 255 or more):
 
 ```text
 Sites/Foo/siteConfig.xml:4: Element 'BesFileDir': This element is not expected. Expected is one of ( NonClientFilesDir, OtherFilesDir ).
@@ -602,6 +602,7 @@ of the file.
 | `W605` | an ordinary ActionScript substitution's value is an opaque object with no text form |
 | `W606` | an ordinary ActionScript substitution's value may be more than one value; the client joins them with no separator |
 | `W607` | a relevance-tagged markdown code fence that is never closed, so its relevance was not linted (manual runs on markdown only) |
+| `E699` / `W699` | an analyzer error / warning rule this release has no code for (the installed `bigfix-relevance-analyzer` is newer); the analyzer's own rule name is still printed at the end of the line |
 
 `W600` is a warning rather than an error because a repo running a newer client
 than the analyzer's dump snapshot legitimately uses names it has never heard

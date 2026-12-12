@@ -20,6 +20,11 @@ if __package__ in (None, ""):  # run directly as a script, not as a module
 
 from pre_commit_bigfix import bes_common
 
+# The exit code is the number of files that failed, but an exit status is 8
+# bits: 256 failures would exit 0 and pre-commit would show Passed. 255 means
+# "255 or more". (#43)
+MAX_EXIT_CODE = 255
+
 
 def build_argument_parser():
     """Build and return the argument parser."""
@@ -75,9 +80,10 @@ def main(argv=None):
             'reinstall "validate_bes_xml>=2.4.1,<3"',
             file=sys.stderr,
         )
-        return len(args.filenames)
+        return min(len(args.filenames), MAX_EXIT_CODE)
 
-    return sum(check_file(filename, schemas) for filename in args.filenames)
+    failed = sum(check_file(filename, schemas) for filename in args.filenames)
+    return min(failed, MAX_EXIT_CODE)
 
 
 if __name__ == "__main__":
