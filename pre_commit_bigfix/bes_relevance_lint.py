@@ -75,7 +75,8 @@ Checks:
     E699  an analyzer error rule this hook has no code for (the installed
           analyzer is newer than this release); the analyzer's own rule name
           is still printed at the end of the line
-    W699  the same, for an analyzer warning rule
+    W699  the same, for an analyzer warning rule. --disable E699/W699 drops
+          them until a release maps the rule
 
 E-codes fail the hook; warnings fail only under --strict.
 
@@ -210,7 +211,11 @@ def _code(rule, severity=None):
 # invalid -- the guard every rewriting sibling hook has under its own code.
 GUARD_CODE = "E615"
 
-KNOWN_CODES = frozenset(CODES.values()) | {GUARD_CODE}
+KNOWN_CODES = frozenset(CODES.values()) | {
+    GUARD_CODE,
+    UNKNOWN_ERROR_CODE,
+    UNKNOWN_WARNING_CODE,
+}
 
 # The reverse direction, for --disable/--enable: a repo names an E-code, the
 # analyzer's LintConfig wants its own.
@@ -568,6 +573,14 @@ def main(argv=None):
         findings = _drop_opted_out(
             lint_directory(".", config, max_depth=args.max_depth)
         )
+    # The analyzer cannot be told to skip a rule this hook has no name for, so
+    # --disable E699/W699 drops those findings here instead.
+    findings = [
+        finding
+        for finding in findings
+        if finding.code in CODES
+        or _code(finding.code, finding.severity) not in disabled
+    ]
 
     if args.auto_fix != "yes":
         error_count, warning_count = _report(findings)
