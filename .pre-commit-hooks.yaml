@@ -328,7 +328,8 @@
     text form (a `bes *` object, a bare `registry`, ...); W606 an ordinary
     ActionScript `{...}` substitution that may be plural (the client joins
     the values with no separator); W607 a relevance code fence in markdown
-    that is never closed (manual runs only). W601 is disabled
+    that is never closed (manual runs only); E699/W699 an analyzer rule
+    newer than this release (its own name is still printed). W601 is disabled
     by default here -- it fires several times per file across real content --
     and `--enable W601` switches it back on. Unparsable XML is skipped
     (E614 is off by default; bes-schema-validate owns validity), so a clean run says the relevance

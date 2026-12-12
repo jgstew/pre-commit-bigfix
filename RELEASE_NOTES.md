@@ -1,5 +1,21 @@
 # Release Notes
 
+## v2.5.1
+
+### Fixed
+
+- `bes-relevance-lint` no longer crashes with a `KeyError` when the installed
+  `bigfix-relevance-analyzer` reports a rule this release has no code for.
+  The finding is printed under `E699` (an error) or `W699` (a warning), with
+  the analyzer's own rule name at the end of the line, and the findings after
+  it are still printed. This repo's own tests still fail on an unmapped rule,
+  so a release never ships with one. (#59)
+- `bes-schema-validate` caps its exit code at 255. It exits with the number
+  of files that failed, and an exit status is 8 bits, so 256 failures (or
+  512, ...) exited 0 and pre-commit showed Passed. 255 now means 255 or
+  more. Every other hook already exits 1 on failure, and
+  `bes-signature-lint` already capped at 255. (#43)
+
 ## v2.5.0
 
 ### Added
