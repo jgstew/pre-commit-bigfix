@@ -159,3 +159,34 @@ CORPUS = [
 needs_corpus = pytest.mark.skipif(
     not CORPUS, reason="set PRE_COMMIT_BIGFIX_FXF_CORPUS to run the local corpus"
 )
+# Folders of a client's __BESData that hold actions and settings, not content:
+# their FXF items are action objects (no X-Fixlet-Type), out of this hook's scope.
+NON_CONTENT_SITES = ("actionsite", "mailboxsite", "opsite")
+
+
+def corpus_files():
+    for root in CORPUS:
+        for path in sorted(root.rglob("*.fxf")):
+            if not path.parent.name.lower().startswith(NON_CONTENT_SITES):
+                yield path
+
+
+@needs_corpus
+def test_corpus_structure_is_clean():
+    """Every content FXF the platform wrote validates with no findings.
+
+    Prints counts and folder names only: corpus content is never shown, copied
+    or committed.
+    """
+    from collections import Counter
+
+    from pre_commit_bigfix import fxf
+
+    found = Counter()
+    checked = 0
+    for path in corpus_files():
+        checked += 1
+        for issue in fxf.validate_fxf(path.read_bytes()):
+            found[(issue.code, path.parent.name)] += 1
+    assert checked, "the corpus folders hold no .fxf files"
+    assert not found, dict(found)
