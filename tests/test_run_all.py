@@ -495,7 +495,8 @@ def test_rerun_hint_is_the_last_line_once(tmp_path, monkeypatch, capsys):
     assert lines[-1].startswith("Run again with --log-file")
     assert run_all.DEFAULT_LOG_FILE in lines[-1]
     assert lines[-2] == ""
-    assert re.match(r"bes-siterepo-validate-layout \.+ ", lines[-3])
+    # the summary table ends with the last hook's row
+    assert re.match(rf"{re.escape(run_all.HOOKS[-1].id)} \.+ ", lines[-3])
 
 
 def test_no_rerun_hint_when_nothing_is_summarized(tmp_path, monkeypatch, capsys):
@@ -505,7 +506,8 @@ def test_no_rerun_hint_when_nothing_is_summarized(tmp_path, monkeypatch, capsys)
     out = capsys.readouterr().out
     assert "Run again" not in out
     assert "--log-file" not in out
-    assert re.match(r"bes-siterepo-validate-layout \.+ ", out.splitlines()[-1])
+    last_row = rf"{re.escape(run_all.HOOKS[-1].id)} \.+ "
+    assert re.match(last_row, out.splitlines()[-1])
 
 
 def test_summary_counts_by_code(tmp_path, monkeypatch, capsys):
