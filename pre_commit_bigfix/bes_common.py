@@ -150,14 +150,22 @@ def _bundled_schemas(validate_bes_xml):
     would let a repo-local Foo.xsd make <Foo> checkable, or a repo-local
     BES.xsd stand in for the real one.
     """
-    bundled = os.path.join(
-        os.path.dirname(os.path.realpath(validate_bes_xml.__file__)), "schemas"
+    return list(
+        _bundled_from(
+            validate_bes_xml.__file__, tuple(sorted(validate_bes_xml.SCHEMA_FILES))
+        )
     )
-    return [
+
+
+@functools.lru_cache(maxsize=4)
+def _bundled_from(module_file, schema_files):
+    """Find the bundled schemas once per module and schema list (realpath is slow)."""
+    bundled = os.path.join(os.path.dirname(os.path.realpath(module_file)), "schemas")
+    return tuple(
         path
-        for path in validate_bes_xml.SCHEMA_FILES
+        for path in schema_files
         if os.path.dirname(os.path.realpath(path)) == bundled
-    ]
+    )
 
 
 _schema_check_warned = []  # non-empty once the warning below has been printed
