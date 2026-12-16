@@ -1938,3 +1938,50 @@ def test_crafted_html_is_checked_in_linear_time(raw):
     fxf.validate_fxf(raw)
     fxf.check_fxf_round_trip(raw)
     assert time.monotonic() - start < 3
+
+
+PRE, END_PRE = "<!-- StartBESFixletPrelink -->", "<!-- EndBESFixletPrelink -->"
+
+
+@pytest.mark.parametrize(
+    "html, links",
+    [
+        ('<a href="cid:A1">Go', {}),
+        (PRE + 'x<a href="cid:A1">Go</a>', {"A1": ("", "Go", "")}),
+        (PRE + "x" + PRE + 'y<a href="cid:A1">Go</a>', {"A1": ("", "Go", "")}),
+        (PRE + "x" + END_PRE + 'y <a href="cid:A1">Go</a>', {"A1": ("", "Go", "")}),
+        (
+            PRE + "Click " + END_PRE + ' <A href="cid:A1"> <!-- StartBESFixletLink -->'
+            "here <!-- EndBESFixletLink --> </a> \t<!-- StartBESFixletPostlink --> now"
+            "<!-- EndBESFixletPostlink -->",
+            {"A1": ("Click ", "here ", " now")},
+        ),
+        (
+            '<a href="http://x">Web</a><a href="cid:A1">One</a><a href="cid:A1">Two</a>',
+            {"A1": ("", "One", "")},
+        ),
+    ],
+    ids=[
+        "unclosed",
+        "no-prelink-end",
+        "two-open-prelinks",
+        "text-after-prelink",
+        "full-group",
+        "first-kept",
+    ],
+)
+def test_link_groups_are_read_like_the_link_group_markup(html, links):
+    assert fxf._link_groups(html) == links
+
+
+@pytest.mark.parametrize(
+    "html, expected",
+    [
+        ('<a href="http://x"', False),
+        ('<a href="http://x">plain</a>', False),
+        ('<a href="cid:A1"><!-- StartBESFixletLink -->', False),
+        ('<a class="b" href="https://x"> <!-- StartBESFixletLink -->', True),
+    ],
+)
+def test_url_link_is_an_http_anchor_with_the_link_marker(html, expected):
+    assert fxf._has_url_link(html) is expected

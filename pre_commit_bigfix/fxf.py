@@ -45,6 +45,10 @@ PARAM_RE = re.compile(r';\s*([^\s;=]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^;\s]*)')
 ENTITY_BODY_TYPES = frozenset(
     {"application/x-bigfix-analysis-template", "message/rfc822"}
 )
+# How many MIME entities deep the parser goes. Real files nest about six
+# (site, folder, item, analysis template, property); the limit keeps a
+# crafted file from exhausting the stack.
+MAX_DEPTH = 32
 
 
 @dataclass(frozen=True)
@@ -158,6 +162,8 @@ class FxfDocument:
 
 def _walk(digest, ancestors):
     for child in digest.children:
+        if child.content_type == "message/rfc822" and child.inner is not None:
+            child = child.inner  # the type a digest part has when it names none
         if child.content_type == "multipart/digest":
             yield from _walk(child, [*ancestors, child])
         else:
@@ -210,7 +216,7 @@ def parse_fxf(raw):
     issues = []
     lines = _Lines(bytes(raw), issues)
     boundaries = set()
-    root = _parse_entity(lines, 0, len(lines), "", issues, boundaries)
+    root = _parse_entity(lines, 0, len(lines), "", issues, boundaries, 0)
     if not root.headers or not root.content_type.startswith("multipart/"):
         issues.append(
             FxfIssue(
@@ -229,8 +235,8 @@ def parse_fxf(raw):
     return FxfDocument(root, flavour, issues, lines.endings, boundaries, lines.first_lf)
 
 
-def _parse_entity(lines, start, end, parent_type, issues, boundaries):
-    """Parse lines[start:end] as one MIME entity."""
+def _parse_entity(lines, start, end, parent_type, issues, boundaries, depth):
+    """Parse lines[start:end] as one MIME entity, `depth` entities down."""
     text = lines.text
     headers = []
     index = start
@@ -263,20 +269,34 @@ def _parse_entity(lines, start, end, parent_type, issues, boundaries):
         body_line=lines.number(body_start),
     )
     media_type = part.content_type
+    nested = depth < MAX_DEPTH
+    if (media_type.startswith("multipart/") or media_type in ENTITY_BODY_TYPES) and (
+        not nested
+    ):
+        issues.append(
+            FxfIssue(
+                part.line,
+                "E1000",
+                f"MIME parts nested more than {MAX_DEPTH} deep: not an FXF file "
+                "the platform writes (the rest is read as text)",
+            )
+        )
     if parent_type == "multipart/digest" and not headers and body_start < end:
         # a digest part defaults to message/rfc822: the message is the item
-        return _parse_entity(lines, body_start, end, "", issues, boundaries)
-    if media_type.startswith("multipart/"):
-        _parse_multipart(part, lines, body_start, end, issues, boundaries)
-    elif media_type in ENTITY_BODY_TYPES:
+        return _parse_entity(lines, body_start, end, "", issues, boundaries, depth + 1)
+    if media_type.startswith("multipart/") and nested:
+        _parse_multipart(part, lines, body_start, end, issues, boundaries, depth)
+    elif media_type in ENTITY_BODY_TYPES and nested:
         part.body = "\n".join(text[body_start:end])
-        part.inner = _parse_entity(lines, body_start, end, "", issues, boundaries)
+        part.inner = _parse_entity(
+            lines, body_start, end, "", issues, boundaries, depth + 1
+        )
     else:
         part.body = "\n".join(text[body_start:end])
     return part
 
 
-def _parse_multipart(part, lines, start, end, issues, boundaries):
+def _parse_multipart(part, lines, start, end, issues, boundaries, depth):
     """Split lines[start:end] at `part`'s boundary and parse every segment."""
     boundary = part.boundary
     if not boundary:
@@ -315,7 +335,9 @@ def _parse_multipart(part, lines, start, end, issues, boundaries):
             )
         )
     part.children = [
-        _parse_entity(lines, seg_start, seg_end, part.content_type, issues, boundaries)
+        _parse_entity(
+            lines, seg_start, seg_end, part.content_type, issues, boundaries, depth + 1
+        )
         for seg_start, seg_end in segments
     ]
 
@@ -323,7 +345,8 @@ def _parse_multipart(part, lines, start, end, issues, boundaries):
 # --- structure checks ----------------------------------------------------------
 
 STRUCTURE_CODES = {
-    "E1000": "not an FXF file (no top-level multipart Content-Type)",
+    "E1000": "not an FXF file (no top-level multipart Content-Type, or parts "
+    "nested too deep)",
     "E1001": "a multipart boundary is missing, never used, or never closed",
     "E1002": "a line in the content equals a boundary, which splits the part",
     "E1003": "an item is missing Subject, X-Fixlet-ID or X-Fixlet-Type",
@@ -331,8 +354,8 @@ STRUCTURE_CODES = {
     "E1005": "an X-Fixlet-ID used twice in one FXF",
     "E1006": "X-Fixlet-Default-Action names no action part",
     "E1007": "a cid: link with no action part, or an action part with no link",
-    "E1008": "a SuccessCriteria or ActionSettings header that is not valid XML "
-    "or names no action part",
+    "E1008": "a SuccessCriteria or ActionSettings header that is not valid XML, "
+    "has a DTD, or names no action part",
     "E1009": "a byte undefined in windows-1252, the FXF character set",
     "E1010": "a malformed header line, or a control character in a header",
     "E1011": "an evaluation period in none of the forms the platform writes",
@@ -357,11 +380,13 @@ RELEASE_DATE_FORMATS = ("%d %b %Y", "%m/%d/%Y", "%Y-%m-%d")
 RELEASE_DATE_RE = re.compile(
     r"^(?:\d{1,2} [A-Za-z]{3} \d{4}|\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2})$"
 )
-# A link group in the button area whose target is a URL rather than a cid: part.
-URL_LINK_RE = re.compile(
-    r"""<a\s[^>]*href\s*=\s*["']https?://[^"']*["'][^>]*>\s*<!--\s*StartBESFixletLink""",
-    re.IGNORECASE,
-)
+# A link group in the button area whose target is a URL rather than a cid:
+# part (_has_url_link). The HTML patterns here and in _split_html are each
+# searched forward only, so crafted markup cannot make a check slower than
+# linear (review of PR #70).
+A_TAG_RE = re.compile(r"<a\s", re.IGNORECASE)
+URL_HREF_RE = re.compile(r"""href\s*=\s*["']https?://""", re.IGNORECASE)
+START_LINK_RE = re.compile(r"\s*<!--\s*StartBESFixletLink\s*-->", re.IGNORECASE)
 CID_LINK_RE = re.compile(r"""href\s*=\s*["']cid:([^"']+)["']""", re.IGNORECASE)
 CONTROL_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 MAX_ID = 2147483647
@@ -563,7 +588,7 @@ def _check_actions(item, issues):
             )
     default = item.header("X-Fixlet-Default-Action")
     # A URL action has no part: its link is a plain http(s) href, by ID only.
-    url_links = html is not None and URL_LINK_RE.search(html.body)
+    url_links = html is not None and _has_url_link(html.body)
     if default is not None and default not in actions and not url_links:
         issues.append(
             FxfIssue(
@@ -572,6 +597,37 @@ def _check_actions(item, issues):
                 f"X-Fixlet-Default-Action {default!r} names no action part",
             )
         )
+
+
+def _has_url_link(html):
+    """Whether `html` has a link group (`<a ...>` then the link marker) to a URL."""
+    position = 0
+    while True:
+        tag = A_TAG_RE.search(html, position)
+        if tag is None:
+            return False
+        close = html.find(">", tag.end())
+        if close == -1:
+            return False  # no later tag can be closed either
+        if URL_HREF_RE.search(html, tag.start(), close) and START_LINK_RE.match(
+            html, close + 1
+        ):
+            return True
+        position = close + 1
+
+
+def _has_dtd(element):
+    docinfo = element.getroottree().docinfo
+    return bool(docinfo.doctype) or docinfo.internalDTD is not None
+
+
+def _action_xml_holder(value):
+    """Parse a SuccessCriteria/ActionSettings value; None if E1008 reports it."""
+    try:
+        holder = etree.fromstring(value.encode("utf-8"), _BLANKLESS_PARSER)
+    except etree.XMLSyntaxError:
+        return None
+    return None if _has_dtd(holder) else holder
 
 
 def _check_action_headers(item, flavour, issues):
@@ -588,6 +644,16 @@ def _check_action_headers(item, flavour, issues):
                     header.line,
                     "E1008",
                     f"{header.name} header is not well-formed XML: {error}",
+                )
+            )
+            continue
+        if _has_dtd(element):
+            issues.append(
+                FxfIssue(
+                    header.line,
+                    "E1008",
+                    f"{header.name} header has a DTD (<!DOCTYPE>), which BigFix "
+                    "rejects",
                 )
             )
             continue
@@ -651,21 +717,29 @@ PROPERTY_TYPE = "application/x-bigfix-itclient-property"
 CDATA_ELEMENTS = frozenset({"Description", "Relevance", "ActionScript", "Property"})
 XSI = "http://www.w3.org/2001/XMLSchema-instance"
 
-MESSAGE_RE = re.compile(
-    r"<!--\s*StartBESFixletMessage\s*-->(.*?)<!--\s*EndBESFixletMessage\s*-->",
-    re.IGNORECASE | re.DOTALL,
+
+def _marker(name):
+    return re.compile(rf"<!--\s*{name}\s*-->", re.IGNORECASE)
+
+
+MESSAGE_START_RE = _marker("StartBESFixletMessage")
+MESSAGE_END_RE = _marker("EndBESFixletMessage")
+BUTTON_AREA_RE = _marker("StartFixletButtonArea")
+BUTTON_AREA_END_RE = _marker("EndFixletButtonArea")
+PRELINK_END_RE = _marker("EndBESFixletPrelink")
+LINK_END_RE = re.compile(r"<!--\s*EndBESFixletLink\s*-->\Z", re.IGNORECASE)
+POSTLINK_START_RE = _marker("StartBESFixletPostlink")
+POSTLINK_END_RE = _marker("EndBESFixletPostlink")
+# What starts a link group: its prelink, or the anchor itself.
+GROUP_START_RE = re.compile(
+    r"<!--\s*StartBESFixletPrelink\s*-->"
+    r"|(?P<anchor><a\s+href\s*=\s*[\"'](?P<href>[^\"']*)[\"']\s*>)",
+    re.IGNORECASE,
 )
-BUTTON_AREA_RE = re.compile(r"<!--\s*StartFixletButtonArea\s*-->", re.IGNORECASE)
-LINK_GROUP_RE = re.compile(
-    r"(?:<!--\s*StartBESFixletPrelink\s*-->(?P<pre>.*?)"
-    r"<!--\s*EndBESFixletPrelink\s*-->\s*)?"
-    r"<a\s+href\s*=\s*[\"'](?P<href>[^\"']*)[\"']\s*>\s*"
-    r"(?:<!--\s*StartBESFixletLink\s*-->)?(?P<link>.*?)"
-    r"(?:<!--\s*EndBESFixletLink\s*-->)?\s*</a>[ \t]*"
-    r"(?:<!--\s*StartBESFixletPostlink\s*-->(?P<post>.*?)"
-    r"<!--\s*EndBESFixletPostlink\s*-->)?",
-    re.IGNORECASE | re.DOTALL,
+ANCHOR_RE = re.compile(
+    r"\s*<a\s+href\s*=\s*[\"'](?P<href>[^\"']*)[\"']\s*>", re.IGNORECASE
 )
+ANCHOR_CLOSE_RE = re.compile(r"</a>", re.IGNORECASE)
 HMS_RE = re.compile(r"^(\d+):(\d+):(\d+)$")
 DAYS_RE = re.compile(r"^(\d+) days?$")
 
@@ -725,7 +799,7 @@ def _build_bes(item, ancestors, kind):
     content = etree.SubElement(root, kind)
     _text(content, "Title", item.header("Subject", ""))
     html = next((p.body for p in item.parts if p.content_type == "text/html"), "")
-    description, links = _split_html(html)
+    description, links, _outside = _split_html(html)
     _text(content, "Description", description)
     for relevance in _own_relevance(item, ancestors):
         _text(content, "Relevance", relevance)
@@ -764,25 +838,98 @@ def _text(parent, tag, value):
     return element
 
 
+class _Forward:
+    """Search one pattern in one text at positions that only move forward.
+
+    A failed search is remembered, and a match is reused until the position
+    passes it, so all the searches together read the text about once.
+    """
+
+    def __init__(self, pattern, text):
+        self.pattern, self.text = pattern, text
+        self.found, self.none_from = None, None
+
+    def search(self, position):
+        if self.none_from is not None and position >= self.none_from:
+            return None
+        if self.found is None or self.found.start() < position:
+            self.found = self.pattern.search(self.text, position)
+            if self.found is None:
+                self.none_from = position
+        return self.found
+
+
 def _split_html(html):
-    """Split an item's text/html body into its Description and its action links."""
-    message = MESSAGE_RE.search(html)
-    if message:
-        description = message.group(1)
-        rest = html[: message.start()] + html[message.end() :]
+    """Split an item's text/html body; return (description, links, outside).
+
+    `links` maps each cid: target to its (prelink, link, postlink) text.
+    `outside` holds the html before the message markers and after the button
+    area, which no BES element carries.
+    """
+    outside = {}
+    start = MESSAGE_START_RE.search(html)
+    end = start and MESSAGE_END_RE.search(html, start.end())
+    if end:
+        description = html[start.end() : end.start()]
+        rest = html[: start.start()] + html[end.end() :]
+        outside["before the message"] = html[: start.start()].strip()
     else:
         area = BUTTON_AREA_RE.search(html)
         description = (html[: area.start()] if area else html).rstrip("\n")
         rest = html[area.start() :] if area else ""
+    area_end = BUTTON_AREA_END_RE.search(rest)
+    if area_end:
+        outside["after the button area"] = rest[area_end.end() :].strip()
+    return description, _link_groups(rest), outside
+
+
+def _link_groups(html):
+    """Each cid: link group's (prelink, link, postlink) text, first one kept.
+
+    A group is an optional prelink right before `<a href=...>`, the link text
+    up to `</a>` (less the link markers), and an optional postlink right after.
+    """
     links = {}
-    for match in LINK_GROUP_RE.finditer(rest):
-        href = match.group("href")
+    prelink_end = _Forward(PRELINK_END_RE, html)
+    close = _Forward(ANCHOR_CLOSE_RE, html)
+    postlink_end = _Forward(POSTLINK_END_RE, html)
+    position = 0
+    while True:
+        token = GROUP_START_RE.search(html, position)
+        if token is None:
+            return links
+        prelink = ""
+        anchor = token if token.group("anchor") else None
+        if anchor is None:
+            pre_end = prelink_end.search(token.end())
+            anchor = pre_end and ANCHOR_RE.match(html, pre_end.end())
+            if not anchor:
+                position = token.end()
+                continue
+            prelink = html[token.end() : pre_end.start()]
+        closed = close.search(anchor.end())
+        if closed is None:
+            return links  # no later anchor is closed either
+        link = html[anchor.end() : closed.start()].lstrip()
+        start_link = START_LINK_RE.match(link)
+        if start_link:
+            link = link[start_link.end() :]
+        link = link.rstrip()
+        marker = link.rfind("<!--")
+        if marker != -1 and LINK_END_RE.match(link, marker):
+            link = link[:marker]
+        position = closed.end()
+        while position < len(html) and html[position] in " \t":
+            position += 1
+        postlink = ""
+        post_start = POSTLINK_START_RE.match(html, position)
+        post_end = post_start and postlink_end.search(post_start.end())
+        if post_end:
+            postlink = html[post_start.end() : post_end.start()]
+            position = post_end.end()
+        href = anchor.group("href")
         if href.lower().startswith("cid:"):
-            links.setdefault(
-                href[4:],
-                tuple(match.group(name) or "" for name in ("pre", "link", "post")),
-            )
-    return description, links
+            links.setdefault(href[4:], (prelink, link, postlink))
 
 
 def _own_relevance(item, ancestors):
@@ -876,9 +1023,8 @@ def _action_xml(item):
     found = {}
     for header in ("SuccessCriteria", "ActionSettings"):
         for value in item.header_all(header):
-            try:
-                holder = etree.fromstring(value.encode("utf-8"), _BLANKLESS_PARSER)
-            except etree.XMLSyntaxError:
+            holder = _action_xml_holder(value)
+            if holder is None:
                 continue  # check_fxf reports it (E1008)
             for child in holder:
                 child.tail = None
@@ -907,6 +1053,8 @@ MONTHS = (
     "Dec",
 )
 ID_PREFIX_RE = re.compile(r"^(\d+) ")
+# BES.xsd's default for an ActionScript with no MIMEType ("schema-default").
+DEFAULT_SCRIPT_TYPE = "application/x-Fixlet-Windows-Shell"
 ISO_PERIOD_RE = re.compile(
     r"^P(?:(\d+)D)?(?:T(?=\d)(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$"
 )
@@ -1166,8 +1314,12 @@ def _item_lines(bes, path):
         lines += _analysis_template_lines(content, fixlet_id, boundary)
     else:
         for action in actions:
+            # BES.xsd requires an ActionScript, but the writer does not
+            # depend on it: bes-schema-validate reports a missing one.
             script = action.find("ActionScript")
-            mime_type = script.get("MIMEType", "application/x-Fixlet-Windows-Shell")
+            if script is None:
+                script = etree.Element("ActionScript")
+            mime_type = script.get("MIMEType", DEFAULT_SCRIPT_TYPE)
             lines += [
                 f"--{boundary}",
                 f"Content-id: {action.get('ID')}",
@@ -1361,14 +1513,16 @@ KNOWN_LOSSY = {
     "domain": "<Domain> is not carried by FXF",
     "empty-is-absent": "an empty element equals an absent one (X-Fixlet-Category "
     "is always written; an action with no link text gets an empty link)",
-    "line-breaks": "a line break in Description, Relevance, SuccessCriteria or a "
-    "field written as a header becomes one space (E1020 and W1022 report the "
-    "cases that change meaning)",
+    "line-breaks": "a line break in Description, Relevance, an action's "
+    "SuccessCriteria or Settings text, or a field written as a header becomes "
+    "one space (E1020 and W1022 report the cases that change meaning)",
     "header-whitespace": "a header field loses leading whitespace, relevance "
     "surrounding whitespace",
     "period-form": "an EvaluationPeriod compares as a duration (PT90M = PT1H30M)",
     "charset": "a character windows-1252 cannot hold compares as '?' (E1022 and "
     "W1020 report it)",
+    "schema-default": "an ActionScript with no MIMEType compares as "
+    f"{DEFAULT_SCRIPT_TYPE}, BES.xsd's default, which FXF writes out",
     "mimefield-header-name": "a MIMEField named like a field's FXF header "
     "compares as that field, if the item has none; one named like any other "
     "FXF header is left out (W1021 and E1020 report them)",
@@ -1388,8 +1542,10 @@ KNOWN_LOSSY = {
     "fxf-repeated-header": "a header repeated with the same value compares once",
 }
 
-# Elements whose text the FXF writer puts on one line ("line-breaks").
+# Elements whose text the FXF writer puts on one line ("line-breaks"), and
+# the action elements it writes as one-line XML headers, all text inside them.
 FLATTENED_ELEMENTS = frozenset({"Description", "Relevance", "SuccessCriteria"})
+FLATTENED_TREES = frozenset({"SuccessCriteria", "Settings", "SettingsLocks"})
 # Elements the FXF format does not carry at all ("domain").
 DROPPED_ELEMENTS = frozenset({"Domain"})
 
@@ -1407,6 +1563,9 @@ def normalize_bes(bes):
     found = {}
     for child in _elements(root):
         _fold_header_mimefields(child)
+        for script in child.iter("ActionScript"):
+            if script.get("MIMEType") is None:  # "schema-default"
+                script.set("MIMEType", DEFAULT_SCRIPT_TYPE)
         _flatten(child, "", found)
     return found
 
@@ -1435,9 +1594,10 @@ def _elements(parent):
     return [child for child in parent if isinstance(child.tag, str)]
 
 
-def _flatten(element, prefix, found):
+def _flatten(element, prefix, found, flat=False):
     if element.tag in DROPPED_ELEMENTS:
         return
+    flat = flat or element.tag in FLATTENED_TREES
     siblings = [e for e in _elements(element.getparent()) if e.tag == element.tag]
     path = f"{prefix}{element.tag}[{siblings.index(element) + 1}]"
     for name, value in element.attrib.items():
@@ -1448,10 +1608,10 @@ def _flatten(element, prefix, found):
     children = _elements(element)
     if children:
         for child in children:
-            _flatten(child, path + "/", found)
+            _flatten(child, path + "/", found, flat)
         return
     text = _charset(element.text or "")
-    if element.tag in FLATTENED_ELEMENTS or element.tag in HEADER_TEXT_ELEMENTS:
+    if flat or element.tag in FLATTENED_ELEMENTS or element.tag in HEADER_TEXT_ELEMENTS:
         text = _flat(text)
     if element.tag in HEADER_TEXT_ELEMENTS:
         text = text.lstrip(" \t")
@@ -1530,7 +1690,7 @@ def _canonical_item(item, ancestors):
     values = {}
     part_ids = {part.header("Content-id") for part in item.parts}
     html_part = next((p for p in item.parts if p.content_type == "text/html"), None)
-    url_link = html_part is not None and URL_LINK_RE.search(html_part.body)
+    url_link = html_part is not None and _has_url_link(html_part.body)
     for header in item.headers:
         name = header.name.lower()
         if name in UNCOMPARED_HEADERS or header.value == "":
@@ -1551,14 +1711,20 @@ def _canonical_item(item, ancestors):
         values[key].append(value)
         seen[key] = seen.get(key, 0) + 1
         found[key if seen[key] == 1 else f"{key} [{seen[key]}]"] = value
-    html = next((p for p in item.parts if p.content_type == "text/html"), None)
-    description, links = _split_html(html.body if html else "")
+    html = html_part
+    description, links, outside = _split_html(html.body if html else "")
     found["description"] = description
+    for where, text in outside.items():
+        found[f"html {where}"] = text
     templates = set()
     for index, part in enumerate(item.parts, 1):
+        content_id = part.header("Content-id") or f"#{index}"
+        label = "html" if part is html else f"part {content_id}"
+        for header in part.headers:
+            if header.name.lower() not in ("content-type", "content-id"):
+                found[f"{label} header {header.name}"] = header.value
         if part is html:
             continue
-        content_id = part.header("Content-id") or f"#{index}"
         if part.content_type == ANALYSIS_TEMPLATE and part.inner is not None:
             templates.add(content_id)
             for number, prop in enumerate(part.inner.parts, 1):
@@ -1580,9 +1746,8 @@ def _canonical_item(item, ancestors):
 
 
 def _canonical_action_xml(header, value):
-    try:
-        holder = etree.fromstring(value.encode("utf-8"), _BLANKLESS_PARSER)
-    except etree.XMLSyntaxError:
+    holder = _action_xml_holder(value)
+    if holder is None:
         return f"{header} (unparsed)", value
     inner = " ".join(_one_line(child) for child in _elements(holder))
     return f"{header} {holder.get('ContentID')}", inner
@@ -1607,6 +1772,8 @@ def check_bes_round_trip(bes, path):
         return issues
     root = etree.fromstring(bes, _XML_PARSER)
     content_line = _elements(root)[0].sourceline
+    # normalize_bes paths count elements after this fold, so lines must too
+    _fold_header_mimefields(_elements(root)[0])
     issues += [
         FxfIssue(
             content_line,

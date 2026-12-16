@@ -37,6 +37,8 @@ ROUND_TRIP_CODES = frozenset(
 )
 KNOWN_CODES = frozenset(fxf.STRUCTURE_CODES) | ROUND_TRIP_CODES
 
+_XML_PARSER = etree.XMLParser(resolve_entities=False, no_network=True)
+
 
 def _split_codes(text):
     return {code.strip().upper() for code in text.split(",") if code.strip()}
@@ -46,8 +48,8 @@ def check_file(path):
     """Check one .bes or .fxf file; return (issues, skip_note).
 
     `issues` are (line, code, message) tuples. `skip_note` says why a file was
-    not checked (unreadable, or malformed BES, which bes-schema-validate
-    reports), else None. A file holding SKIP_MARKER gives ([], None).
+    not checked (unreadable, or BES that is malformed or fails BES.xsd, which
+    bes-schema-validate reports), else None. A file holding SKIP_MARKER gives ([], None).
     """
     try:
         raw, src, _crlf = bes_common.read_source(path)
@@ -62,9 +64,17 @@ def check_file(path):
             found += fxf.check_fxf_round_trip(raw)
     else:
         try:
-            found = fxf.check_bes_round_trip(raw, path)
+            etree.fromstring(raw, _XML_PARSER)
         except etree.XMLSyntaxError:
             return [], "skipped, not well-formed XML (bes-schema-validate reports it)"
+        # The round trip assumes valid BES: a missing ActionScript or a
+        # misplaced element is bes-schema-validate's finding, not a loss.
+        if bes_common.schema_errors(raw, path):
+            return (
+                [],
+                "skipped, not valid against BES.xsd (bes-schema-validate reports it)",
+            )
+        found = fxf.check_bes_round_trip(raw, path)
     found.sort(key=lambda issue: (issue.line, issue.code))
     return [(issue.line, issue.code, issue.message) for issue in found], None
 

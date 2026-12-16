@@ -43,8 +43,9 @@ Its layout follows a real repository-site FXF gathered by a BigFix 11 root
 These are the writer's choices where no sample showed the answer. Phase 0b
 (below) replaces them with evidence:
 
-- a line break in Description or Relevance becomes one space (the Description
-  is known to be collapsed to one line; how is not);
+- a line break in Description, Relevance or an action's Settings text (a
+  multi-line PreAction message, say) becomes one space (the Description is
+  known to be collapsed to one line; how is not);
 - `ActionSettings:` headers come before `SuccessCriteria:` headers (every
   BES Support and client FXF with both has them that way), both after
   `X-Fixlet-SANS` and before the MIMEFields, in action order (BES Support
