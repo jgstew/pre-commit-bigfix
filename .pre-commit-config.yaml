@@ -208,6 +208,19 @@ repos:
         exclude: ^tests/examples/((example-test-bad|Example-Group-Relevance-[A-Za-z]+)\.bes|FXF-BES/.*)$
   - repo: local
     hooks:
+      - id: bes-gather-check-local
+        name: bes-gather-check-local
+        entry: python pre_commit_bigfix/bes_gather_check.py
+        language: python
+        # isolated venv: declare the third-party imports used by the hook
+        # (lxml for the BES side, validate_bes_xml for BES.xsd on converted items)
+        additional_dependencies: [lxml, "validate_bes_xml>=2.4.1,<3"]
+        pass_filenames: True
+        files: \.(bes|fxf)$
+        # each bad/ file is a finding's own fixture; GroupRelevance is E1021
+        exclude: ^tests/examples/(Example-Group-Relevance-[A-Za-z]+\.bes|FXF-BES/bad/.*)$
+  - repo: local
+    hooks:
       - id: try-repo
         name: try-repo
         entry: pre-commit try-repo . --files tests/examples/example-test.bes
