@@ -238,20 +238,17 @@ def parse_fxf(raw):
 def _parse_entity(lines, start, end, parent_type, issues, boundaries, depth):
     """Parse lines[start:end] as one MIME entity, `depth` entities down."""
     text = lines.text
-    headers = []
+    pending = []  # [name, value pieces, line]: folded lines are joined once
     index = start
     while index < end and text[index] != "":
         line = text[index]
-        if line[0] in " \t" and headers:
-            last = headers[-1]
-            headers[-1] = Header(last.name, last.value + line, last.line)
+        if line[0] in " \t" and pending:
+            pending[-1][1].append(line)
         else:
             match = HEADER_RE.match(line)
             if match:
-                headers.append(
-                    Header(match.group(1), match.group(2), lines.number(index))
-                )
-            elif not headers:
+                pending.append([match.group(1), [match.group(2)], lines.number(index)])
+            elif not pending:
                 break  # no header block at all: the entity is all body
             else:
                 issues.append(
@@ -262,6 +259,7 @@ def _parse_entity(lines, start, end, parent_type, issues, boundaries, depth):
                     )
                 )
         index += 1
+    headers = [Header(name, "".join(pieces), line) for name, pieces, line in pending]
     body_start = index + 1 if index < end and text[index] == "" else index
     part = Part(
         headers=headers,
@@ -1110,10 +1108,18 @@ def bes_to_fxf(bes, path, folder=(), site_relevance=None):
     item's own; by default it is just the file's directory. `site_relevance`
     (the site.xml relevance) goes on the top digest. Issue lines are lines of
     the BES file. Baselines, ComputerGroups and other non-item content give
-    (None, []); GroupRelevance gives (None, [E1021]).
+    (None, []); GroupRelevance gives (None, [E1021]). Of a file that holds
+    several objects, the first is written: how a root numbers the others is
+    not known (check_bes_round_trip checks each).
     """
+    root = etree.fromstring(bes, _XML_PARSER)
+    return _object_fxf(next(iter(_elements(root)), None), path, folder, site_relevance)
+
+
+def _object_fxf(content, path, folder=(), site_relevance=None):
+    """Write one object element of a parsed BES file, as bes_to_fxf does."""
     path = Path(path)
-    lines, issues = _item_lines(bes, path)
+    lines, issues = _object_lines(content, path)
     if lines is None:
         return None, issues
     names = list(folder) or [path.parent.name or "Site"]
@@ -1220,9 +1226,13 @@ def _flat(text):
 
 
 def _item_lines(bes, path):
-    """Lines of one item message; (None, issues) for content v1 does not write."""
+    """Lines of the item message for a file's first object (see _object_lines)."""
     root = etree.fromstring(bes, _XML_PARSER)
-    content = next((e for e in root if isinstance(e.tag, str)), None)
+    return _object_lines(next(iter(_elements(root)), None), path)
+
+
+def _object_lines(content, path):
+    """Lines of one item message; (None, issues) for content v1 does not write."""
     if content is None or content.tag not in CONVERTED_TYPES:
         return None, []
     group = content.find("GroupRelevance")
@@ -1237,15 +1247,6 @@ def _item_lines(bes, path):
             )
         ]
     issues = _writer_issues(content)
-    for extra in _elements(root)[1:]:
-        issues.append(
-            FxfIssue(
-                extra.sourceline,
-                "E1020",
-                f"a second object, <{extra.tag}>, is in this file: a repository "
-                "site file is one item, so only the first object is written",
-            )
-        )
     prefix = ID_PREFIX_RE.match(path.name)
     fixlet_id = prefix.group(1) if prefix else PLACEHOLDER_ID
     actions = [e for e in content if e.tag in ("DefaultAction", "Action")]
@@ -1455,7 +1456,11 @@ def _writer_issues(content):
                 )
             )
         for value in [text, *element.attrib.values()]:
-            bad = next((c for c in value if not _in_charset(c)), None)
+            bad = (
+                None
+                if _in_charset(value)
+                else next(c for c in value if not _in_charset(c))
+            )
             if bad is None:
                 continue
             description = (
@@ -1478,9 +1483,9 @@ def _writer_issues(content):
     return issues
 
 
-def _in_charset(char):
+def _in_charset(text):
     try:
-        char.encode(FXF_CHARSET)
+        text.encode(FXF_CHARSET)
     except UnicodeEncodeError:
         return False
     return True
@@ -1561,13 +1566,37 @@ def normalize_bes(bes):
     """
     root = etree.fromstring(bes, _XML_PARSER)
     found = {}
-    for child in _elements(root):
-        _fold_header_mimefields(child)
-        for script in child.iter("ActionScript"):
-            if script.get("MIMEType") is None:  # "schema-default"
-                script.set("MIMEType", DEFAULT_SCRIPT_TYPE)
-        _flatten(child, "", found)
+    for child, path in _child_paths(root, ""):
+        found.update(_normalize_object(child, path))
     return found
+
+
+def _normalize_object(content, path):
+    """Normalize one object element, named `path`, as normalize_bes does.
+
+    The element is folded in place.
+    """
+    _fold_header_mimefields(content)
+    for script in content.iter("ActionScript"):
+        if script.get("MIMEType") is None:  # "schema-default"
+            script.set("MIMEType", DEFAULT_SCRIPT_TYPE)
+    found = {}
+    _flatten(content, path, found)
+    return found
+
+
+def _child_paths(parent, prefix):
+    """Yield (child, path) for each element child bar DROPPED_ELEMENTS.
+
+    A path names an element by tag and position among same-tag siblings,
+    counted in one pass (looking up each position anew is quadratic).
+    """
+    counts = {}
+    for child in _elements(parent):
+        if child.tag in DROPPED_ELEMENTS:
+            continue
+        counts[child.tag] = counts.get(child.tag, 0) + 1
+        yield child, f"{prefix}{child.tag}[{counts[child.tag]}]"
 
 
 def _fold_header_mimefields(content):
@@ -1594,21 +1623,16 @@ def _elements(parent):
     return [child for child in parent if isinstance(child.tag, str)]
 
 
-def _flatten(element, prefix, found, flat=False):
-    if element.tag in DROPPED_ELEMENTS:
-        return
+def _flatten(element, path, found, flat=False):
     flat = flat or element.tag in FLATTENED_TREES
-    siblings = [e for e in _elements(element.getparent()) if e.tag == element.tag]
-    path = f"{prefix}{element.tag}[{siblings.index(element) + 1}]"
     for name, value in element.attrib.items():
         value = _charset(value)
         if name == "EvaluationPeriod":
             value = iso_to_period(value) or value
         found[f"{path}/@{name}"] = value
-    children = _elements(element)
-    if children:
-        for child in children:
-            _flatten(child, path + "/", found, flat)
+    if _elements(element):  # a Domain child too makes this no leaf
+        for child, child_path in _child_paths(element, path + "/"):
+            _flatten(child, child_path, found, flat)
         return
     text = _charset(element.text or "")
     if flat or element.tag in FLATTENED_ELEMENTS or element.tag in HEADER_TEXT_ELEMENTS:
@@ -1622,6 +1646,8 @@ def _flatten(element, prefix, found, flat=False):
 
 
 def _charset(text):
+    if _in_charset(text):  # nearly always: one encode, not one per character
+        return text
     return "".join(c if _in_charset(c) else "?" for c in text)
 
 
@@ -1706,9 +1732,9 @@ def _canonical_item(item, ancestors):
             key = f"header {CANONICAL_HEADER_NAMES.get(name, header.name)}"
         if name == "x-fixlet-default-action" and value not in part_ids and url_link:
             continue  # "fxf-url-action"
-        if value in values.setdefault(key, []):
+        if value in values.setdefault(key, set()):
             continue  # "fxf-repeated-header"
-        values[key].append(value)
+        values[key].add(value)
         seen[key] = seen.get(key, 0) + 1
         found[key if seen[key] == 1 else f"{key} [{seen[key]}]"] = value
     html = html_part
@@ -1761,47 +1787,62 @@ SHORT = 60  # characters of each value an E1025 message shows
 def check_bes_round_trip(bes, path):
     """Write BES as FXF and back; return the findings, at lines of the BES file.
 
+    Each object in the file is written as its own item and compared on its
+    own: a file may hold several (one in bigfix-content holds 6060 Tasks).
     The findings are the writer's own (E1020-E1022, W1020, W1022), structure
-    problems of the FXF it writes (reported at the content element's line,
-    since the FXF's own lines are not the user's), E1024 when the FXF does
-    not convert back to valid BES, and E1025 for each difference KNOWN_LOSSY
-    does not allow, at the line of the element that changed.
+    problems of the FXF it writes (reported at the object's line, since the
+    FXF's own lines are not the user's), E1024 when the FXF does not convert
+    back to valid BES, and E1025 for each difference KNOWN_LOSSY does not
+    allow, at the line of the element that changed.
     """
-    raw, issues = bes_to_fxf(bes, path)
+    root = etree.fromstring(bes, _XML_PARSER)
+    issues = []
+    for content in _elements(root):
+        issues += _object_round_trip(content, path)
+    return sorted(issues, key=lambda issue: issue.line)
+
+
+def _object_round_trip(content, path):
+    """Round-trip one object element, as check_bes_round_trip does.
+
+    The element is folded in place.
+    """
+    raw, issues = _object_fxf(content, path)
     if raw is None:
         return issues
-    root = etree.fromstring(bes, _XML_PARSER)
-    content_line = _elements(root)[0].sourceline
-    # normalize_bes paths count elements after this fold, so lines must too
-    _fold_header_mimefields(_elements(root)[0])
+    content_line = content.sourceline
+    document = parse_fxf(raw)  # parsed once: checked, then read back
     issues += [
         FxfIssue(
             content_line,
             issue.code,
             f"in the FXF this item is written as: {issue.message}",
         )
-        for issue in validate_fxf(raw)
+        for issue in sorted(
+            document.issues + check_fxf(document), key=lambda issue: issue.line
+        )
     ]
     # A structure problem can leave no item to read back; then there is
     # nothing more to compare.
-    for item, ancestors in list(parse_fxf(raw).walk_items())[:1]:
+    for item, ancestors in list(document.walk_items())[:1]:
         back, found = fxf_to_bes(item, ancestors)
         issues += [FxfIssue(content_line, issue.code, issue.message) for issue in found]
-        first = f"{_elements(root)[0].tag}[1]"
-        changes = diff_normalized(bes, back) if back else []
-        # Only the first object is written; E1020 reports any other.
+        name = f"{content.tag}[1]"
+        # paths count elements after _normalize_object's fold, so lines must too
+        changes = (
+            _diff(_normalize_object(content, name), normalize_bes(back)) if back else []
+        )
+        lines = _element_lines(content, name) if changes else {}
         for changed, before, after in changes:
-            if changed.split("/")[0] != first:
-                continue
             issues.append(
                 FxfIssue(
-                    _element_line(root, changed) or content_line,
+                    _element_line(lines, changed) or content_line,
                     "E1025",
                     f"{changed} does not survive the FXF round trip: "
                     f"{_short(before)} becomes {_short(after)}",
                 )
             )
-    return sorted(issues, key=lambda issue: issue.line)
+    return issues
 
 
 def check_fxf_round_trip(raw):
@@ -1832,10 +1873,13 @@ def check_fxf_round_trip(raw):
         )
         issues += [FxfIssue(item.line, issue.code, issue.message) for issue in found]
         again = list(parse_fxf(written_raw).walk_items())
+        header_lines = None
         for changed, before, after in diff_fxf_items(item, ancestors, *again[0]):
             line = None
             if changed.startswith("header "):
-                line = _header_line(item, changed[7:])
+                if header_lines is None:
+                    header_lines = _header_lines(item)
+                line = _header_line(header_lines, changed[7:])
             issues.append(
                 FxfIssue(
                     line or item.line,
@@ -1847,30 +1891,41 @@ def check_fxf_round_trip(raw):
     return sorted(issues, key=lambda issue: issue.line)
 
 
-def _header_line(item, label):
+def _header_lines(item):
+    """Map each header name, as diff_fxf_items labels it, to its lines."""
+    found = {}
+    for header in item.headers:
+        if header.value:
+            name = CANONICAL_HEADER_NAMES.get(header.name.lower(), header.name)
+            found.setdefault(name, []).append(header.line)
+    return found
+
+
+def _header_line(header_lines, label):
     """The line of the header a diff_fxf_items label (`Name [2]`) names."""
     name, _, nth = label.partition(" [")
-    lines = [
-        h.line
-        for h in item.headers
-        if CANONICAL_HEADER_NAMES.get(h.name.lower(), h.name) == name and h.value
-    ]
+    lines = header_lines.get(name, [])
     index = int(nth.rstrip("]")) - 1 if nth else 0
     return lines[index] if index < len(lines) else None
 
 
-def _element_line(root, path):
-    """The source line of the deepest element `path` (normalize_bes form) names."""
-    element, line = root, None
-    for step in path.split("/"):
-        match = re.fullmatch(r"([^\[@]+)\[(\d+)\]", step)
-        same = [e for e in _elements(element) if match and e.tag == match.group(1)]
-        index = int(match.group(2)) - 1 if match else 0
-        if index >= len(same):  # an attribute, or an element only the copy has
-            break
-        element = same[index]
-        line = element.sourceline
-    return line
+def _element_lines(content, path):
+    """Map each element path under `content` (normalize_bes form) to its line."""
+    found = {path: content.sourceline}
+    pending = [(content, path)]
+    while pending:
+        element, element_path = pending.pop()
+        for child, child_path in _child_paths(element, element_path + "/"):
+            found[child_path] = child.sourceline
+            pending.append((child, child_path))
+    return found
+
+
+def _element_line(element_lines, path):
+    """The line of the deepest element on `path`; None for one a fold made."""
+    while path and path not in element_lines:  # an attribute, or only in the copy
+        path = path.rpartition("/")[0]
+    return element_lines.get(path)
 
 
 def _short(value):
