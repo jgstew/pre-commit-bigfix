@@ -135,6 +135,25 @@ def test_folded_header_is_unfolded():
     assert item.header("X-Relevant-When") == 'exists file  "a.txt"'
 
 
+def test_header_names_may_contain_spaces():
+    """The platform writes MIMEField names with spaces as-is and gathers them.
+
+    Found by the local corpus run: a vendor site's client FXFs carry headers
+    such as `Parameter Validator Tag: ...`. Not malformed, so no E1010.
+    """
+    document = fxf.parse_fxf(
+        minimal_site(
+            "Subject: An Item",
+            "X-Fixlet-ID: 7",
+            "X-Fixlet-Type: Task",
+            "Example Field Name: some value: with a colon",
+        )
+    )
+    (item,) = items_of(document)
+    assert item.header("example field name") == "some value: with a colon"
+    assert not [i for i in document.issues if i.code == "E1010"]
+
+
 def test_header_line_numbers():
     document = golden()
     assert document.root.header_line("Subject") == 2
