@@ -208,6 +208,22 @@ def test_no_bundled_schemas_means_unknown_not_the_cwd_ones(monkeypatch):
     assert bes_common.schema_errors(INVALID) is None
 
 
+def test_bundled_schemas_are_found_once_per_schema_list(monkeypatch):
+    """Each schema check must not resolve every schema path (bes-gather-check
+    checks every item: 6060 in one bigfix-content file).
+    """
+    import os
+
+    bes_common.schema_errors(VALID)
+    calls = []
+    real = os.path.realpath
+    monkeypatch.setattr(
+        os.path, "realpath", lambda path, *a, **k: calls.append(path) or real(path)
+    )
+    bes_common.schema_errors(VALID)
+    assert len(calls) <= 1  # upstream resolves the one schema it picks
+
+
 def _run_in(folder, code):
     """Run `code` in a fresh interpreter with `folder` as the current folder.
 
