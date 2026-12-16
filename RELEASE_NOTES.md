@@ -10,9 +10,10 @@
   For `.fxf` files it checks the MIME structure (`E1000`-`E1016`, `W1000`)
   and round-trips each site item through BES and back (`E1024`, `E1025`);
   client FXF from `__BESData` is checked but not round-tripped. For `.bes`
-  files it writes the item as FXF, checks it, converts it back and compares,
-  reporting what FXF cannot hold: line breaks in header fields, MIMEFields
-  named like FXF headers, a second object in a file (`E1020`, `W1021`),
+  files it writes each item as FXF (every object, for a file that holds
+  several), checks it, converts it back and compares, reporting what FXF
+  cannot hold: line breaks in header fields, MIMEFields named like FXF
+  headers (`E1020`, `W1021`),
   `GroupRelevance` (`E1021`), characters outside windows-1252 (`E1022`,
   `W1020`) and line breaks inside relevance strings (`W1022`). Expected,
   known losses are allowlisted and documented; any other change is `E1025`.

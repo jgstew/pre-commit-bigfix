@@ -1788,26 +1788,25 @@ def test_a_file_of_several_objects_is_valid():
 
 
 @pytest.mark.parametrize(
-    "old, new, finding",
+    "old, new, findings",
     [
         (
             b"<Name>x-fixlet",
             b"<Name>a:b</Name><Value>c</Value></MIMEField>\n"
             b"<MIMEField><Name>x-fixlet",
-            ("E1025", 22),
+            [("E1025", 22), ("E1025", 22)],  # its Name and its Value
         ),
-        (b"<Title>Item - Example", b"<Title>Item\nExample", ("E1020", 17)),
+        (b"<Title>Item - Example", b"<Title>Item\nExample", [("E1020", 17)]),
     ],
 )
-def test_every_object_of_a_file_is_round_tripped(old, new, finding):
+def test_every_object_of_a_file_is_round_tripped(old, new, findings):
     """Each object is checked as its own item, at its own lines."""
     bes = with_objects(
         b'<Property Name="P" ID="1">true</Property>\n',
         TASK_ELEMENT.replace(old, new),
     )
-    assert [(i.code, i.line) for i in fxf.check_bes_round_trip(bes, ITEM_PATH)] == [
-        finding
-    ]
+    issues = fxf.check_bes_round_trip(bes, ITEM_PATH)
+    assert [(i.code, i.line) for i in issues] == findings
 
 
 # Review findings (PR #70), each reduced to a test.

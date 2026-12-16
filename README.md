@@ -1028,8 +1028,10 @@ changes a file.
 - **`.bes` files**: the item is written as the FXF a root would publish (the
   ID from the `<ID> Name.bes` file name), that FXF is checked, converted back
   and compared (`E1025`), and what FXF cannot hold is reported (`E1020`-`E1022`,
-  `W1020`-`W1022`). Baselines and ComputerGroups are not converted yet, and a
-  file that is not well-formed XML is left to `bes-schema-validate`.
+  `W1020`-`W1022`). A file of several objects is valid: each object is
+  checked this way on its own, at its own lines. Baselines and ComputerGroups
+  are not converted yet, and a file that is not well-formed XML or fails
+  BES.xsd is left to `bes-schema-validate`.
 
 | code | check |
 | --- | --- |
@@ -1050,7 +1052,7 @@ changes a file.
 | `E1014` | a release date in none of the forms the platform writes |
 | `E1015` | a Subject (Title) that is empty or longer than 255 characters |
 | `E1016` | an X-Fixlet-ID that is not a whole number from 1 to 2147483647 |
-| `E1020` | the BES holds what an FXF item cannot: a line break in a field written as a header (Title, Category, Source..., a MIMEField name or value; written as a space), a MIMEField named like a header FXF uses for the item itself (left out), or a second object in the file (only the first is written) |
+| `E1020` | the BES holds what an FXF item cannot: a line break in a field written as a header (Title, Category, Source..., a MIMEField name or value; written as a space), or a MIMEField named like a header FXF uses for the item itself (left out) |
 | `E1021` | `GroupRelevance`, which a root's site validation rejects (`bes-relevance-convert-group` converts it); the item is not written |
 | `E1022` | a character windows-1252 (the FXF character set) cannot hold, outside the Description; it is written as `?` |
 | `E1024` | an item converted from FXF fails BES.xsd (the first schema error is shown) |
