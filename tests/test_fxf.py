@@ -993,3 +993,310 @@ def test_success_criteria_xml_that_does_not_parse_is_left_out():
     bes, issues = to_bes(raw)
     assert tree(bes).find("Task/DefaultAction/SuccessCriteria") is None
     assert issues == []
+
+
+# --- Phase 4: bes_to_fxf ---------------------------------------------------------------
+#
+# bes_to_fxf(bes, path, folder=(), site_relevance=None) -> (fxf_bytes or None, issues)
+# writes one item as a site-flavour FXF the way a root server publishes it;
+# build_site_fxf(source_dir, top) -> (fxf_bytes or None, [(path, issue)]) writes a
+# whole first-level folder of a repository site. iso_to_period is period_to_iso's
+# inverse.
+
+SITE_SOURCE = EXAMPLES / "site" / "Source"
+GROUP_RELEVANCE = EXAMPLES.parent / "Example-Group-Relevance-Task.bes"
+ITEM_PATH = Path("Fixlets/Examples/Tasks/7 Item - Example.bes")
+
+
+def source_bes(fixlet_id):
+    return source_by_id()[fixlet_id].read_bytes()
+
+
+def written(bes, path=ITEM_PATH, **kwargs):
+    """Run bes_to_fxf; return its bytes, the one item, its ancestors, issues."""
+    raw, issues = fxf.bes_to_fxf(bes, path, **kwargs)
+    ((item, ancestors),) = list(fxf.parse_fxf(raw).walk_items())
+    return raw, item, ancestors, issues
+
+
+def task(**fields):
+    """A small valid Task, with `fields` replacing element text by name."""
+    values = {
+        "Title": "Item - Example",
+        "Description": "<P>Example.</P>",
+        "Relevance": "exists client",
+        "MIMEName": "x-fixlet-modification-time",
+        "MIMEValue": "Wed, 16 Dec 2026 12:00:00 +0000",
+        "ActionScript": "// nothing",
+    }
+    values.update(fields)
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<BES xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+        'xsi:noNamespaceSchemaLocation="BES.xsd">\n'
+        "<Task>\n"
+        f"<Title>{values['Title']}</Title>\n"
+        f"<Description><![CDATA[{values['Description']}]]></Description>\n"
+        f"<Relevance><![CDATA[{values['Relevance']}]]></Relevance>\n"
+        "<Source>Internal</Source>\n"
+        "<SourceReleaseDate>2026-12-09</SourceReleaseDate>\n"
+        f"<MIMEField><Name>{values['MIMEName']}</Name>"
+        f"<Value>{values['MIMEValue']}</Value></MIMEField>\n"
+        "<Domain>BESC</Domain>\n"
+        '<DefaultAction ID="Action1">\n'
+        f'<ActionScript MIMEType="application/x-Fixlet-Windows-Shell"><![CDATA[{values["ActionScript"]}]]></ActionScript>\n'
+        "</DefaultAction>\n"
+        "</Task>\n"
+        "</BES>\n"
+    ).encode("utf-8")
+
+
+def test_site_source_builds_the_golden_archive_byte_for_byte():
+    built, issues = fxf.build_site_fxf(SITE_SOURCE, "Examples")
+    assert issues == []
+    assert built == GOLDEN.read_bytes()
+
+
+@pytest.mark.parametrize("fixlet_id", ["1", "2", "3", "4"])
+def test_written_item_passes_the_structure_checks(fixlet_id):
+    raw, issues = fxf.bes_to_fxf(source_bes(fixlet_id), source_by_id()[fixlet_id])
+    assert issues == []
+    assert fxf.validate_fxf(raw) == []
+
+
+@pytest.mark.parametrize("fixlet_id", ["1", "2", "3", "4"])
+def test_bes_to_fxf_to_bes_round_trips(fixlet_id):
+    _raw, item, ancestors, _ = written(source_bes(fixlet_id), source_by_id()[fixlet_id])
+    back, issues = fxf.fxf_to_bes(item, ancestors)
+    assert issues == []
+    assert fxf.diff_normalized(back, source_bes(fixlet_id)) == []
+
+
+def test_id_comes_from_the_filename_prefix():
+    _raw, item, _ancestors, _ = written(task())
+    assert item.header("X-Fixlet-ID") == "7"
+
+
+def test_file_with_no_id_prefix_gets_a_placeholder_and_no_finding():
+    """A name with no `<ID> ` prefix is bes-siterepo-validate-layout's E800."""
+    raw, item, _ancestors, issues = written(task(), Path("Item - Example.bes"))
+    assert item.header("X-Fixlet-ID") == "0"
+    assert issues == []
+    assert fxf.validate_fxf(raw) == []
+
+
+def test_default_folder_digest_is_the_parent_directory():
+    _raw, _item, ancestors, _ = written(task())
+    assert [d.header("Subject") for d in ancestors] == ["Tasks"]
+
+
+def test_folder_path_makes_nested_digests():
+    _raw, _item, ancestors, _ = written(task(), folder=("Examples", "Tasks"))
+    assert [d.header("Subject") for d in ancestors] == ["Examples", "Tasks"]
+    assert [d.boundary for d in ancestors] == ["D1D", "D2D"]
+
+
+def test_site_relevance_goes_on_the_top_digest_stripped():
+    _raw, item, ancestors, _ = written(
+        task(), folder=("Examples", "Tasks"), site_relevance=["\n  true\n "]
+    )
+    assert ancestors[0].header_all("X-Relevant-When") == ["true"]
+    assert ancestors[1].header_all("X-Relevant-When") == []
+    assert item.header_all("X-Relevant-When") == ["exists client"]
+
+
+def test_item_boundary_is_f_and_the_id():
+    _raw, item, _ancestors, _ = written(task())
+    assert item.boundary == "F7"
+
+
+def test_output_is_crlf_windows_1252_and_ends_with_a_line_end():
+    raw, _item, _ancestors, _ = written(task(Title="Item \u00e9 \u2014 Example"))
+    assert b"\n" not in raw.replace(b"\r\n", b"")
+    assert raw.endswith(b"--D1D--\r\n")
+    assert b"Subject: Item \xe9 \x97 Example\r\n" in raw
+
+
+def test_release_date_written_day_month_year():
+    _raw, item, _ancestors, _ = written(task())
+    assert item.header("X-Fixlet-Source-Release-Date") == "09 Dec 2026"
+
+
+def test_empty_category_always_written():
+    raw, item, _ancestors, _ = written(task())
+    assert item.header("X-Fixlet-Category") == ""
+    assert b"\r\nX-Fixlet-Category: \r\n" in raw
+
+
+def test_absent_optional_elements_write_no_header():
+    _raw, item, _ancestors, _ = written(task())
+    for name in ("Source-Severity", "Source-ID", "Download-Size", "CVE", "SANS"):
+        assert item.header(f"X-Fixlet-{name}") is None, name
+
+
+def test_domain_is_dropped():
+    raw, _item, _ancestors, _ = written(task())
+    assert b"BESC" not in raw
+    assert b"Domain" not in raw
+
+
+def test_mimefields_written_verbatim_as_headers():
+    _raw, item, _ancestors, _ = written(
+        task(MIMEName="X-Custom Thing", MIMEValue="A Value")
+    )
+    assert item.header("X-Custom Thing") == "A Value"
+
+
+def test_description_newlines_become_spaces_between_message_markers():
+    _raw, item, _ancestors, _ = written(task(Description="<P>One\ntwo</P>"))
+    assert item.parts[0].body.splitlines()[0] == (
+        "<!-- StartBESFixletMessage --><P>One two</P><!-- EndBESFixletMessage -->"
+    )
+
+
+def test_multi_line_relevance_flattened_onto_one_header():
+    _raw, item, _ancestors, issues = written(task(Relevance="exists\n client"))
+    assert item.header_all("X-Relevant-When") == ["exists  client"]
+    assert issues == []
+
+
+def test_action_script_lines_kept():
+    _raw, item, _ancestors, _ = written(task(ActionScript="\n// one\n\n// two\n"))
+    assert item.parts[1].body == "\n// one\n\n// two\n"
+
+
+def test_action_without_description_reads_back_without_a_difference():
+    bes = task()
+    raw, item, ancestors, issues = written(bes)
+    assert issues == []
+    assert fxf.validate_fxf(raw) == []
+    back, _ = fxf.fxf_to_bes(item, ancestors)
+    assert fxf.diff_normalized(back, bes) == []
+
+
+def test_custom_success_criteria_relevance_escaped_and_round_trips():
+    bes = source_bes("1").replace(
+        b'<SuccessCriteria Option="OriginalRelevance"></SuccessCriteria>',
+        b'<SuccessCriteria Option="CustomRelevance">'
+        b'<![CDATA[exists file "a" & 1 < 2]]></SuccessCriteria>',
+    )
+    _raw, item, ancestors, _ = written(bes)
+    assert item.header("SuccessCriteria").endswith(
+        '<SuccessCriteria Option="CustomRelevance">'
+        'exists file "a" &amp; 1 &lt; 2</SuccessCriteria> </ActionSuccessCriteria>'
+    )
+    back, _ = fxf.fxf_to_bes(item, ancestors)
+    assert fxf.diff_normalized(back, bes) == []
+
+
+@pytest.mark.parametrize(
+    "iso, period",
+    [
+        ("PT12H", "12:0:0"),
+        ("PT6H", "6:0:0"),
+        ("PT1H30M15S", "1:30:15"),
+        ("PT90M", "1:30:0"),
+        ("PT0S", "0:0:0"),
+        ("P1D", "24:0:0"),
+        ("P1DT2H", "26:0:0"),
+    ],
+)
+def test_iso_periods_convert_to_hms(iso, period):
+    assert fxf.iso_to_period(iso) == period
+
+
+@pytest.mark.parametrize("iso", ["", "12 hours", "P1Y", "PT"])
+def test_iso_periods_not_understood_give_none(iso):
+    assert fxf.iso_to_period(iso) is None
+
+
+@pytest.mark.parametrize("kind", ["Baseline", "ComputerGroup"])
+def test_baselines_and_groups_are_not_written_in_v1(kind):
+    bes = (
+        task()
+        .replace(b"<Task>", f"<{kind}>".encode())
+        .replace(b"</Task>", f"</{kind}>".encode())
+    )
+    assert fxf.bes_to_fxf(bes, ITEM_PATH) == (None, [])
+
+
+def test_e1020_newline_in_title():
+    raw, issues = fxf.bes_to_fxf(task(Title="Item\nExample"), ITEM_PATH)
+    assert [(i.code, i.line) for i in issues] == [("E1020", 5)]
+    assert "Title" in issues[0].message
+    assert b"Subject: Item Example\r\n" in raw
+
+
+def test_e1020_newline_in_mimefield_value():
+    _raw, issues = fxf.bes_to_fxf(task(MIMEValue="one\ntwo"), ITEM_PATH)
+    assert [(i.code, i.line) for i in issues] == [("E1020", 10)]
+    assert "MIMEField" in issues[0].message
+
+
+def test_e1021_group_relevance_is_not_written():
+    raw, issues = fxf.bes_to_fxf(GROUP_RELEVANCE.read_bytes(), GROUP_RELEVANCE)
+    assert raw is None
+    assert [i.code for i in issues] == ["E1021"]
+    assert issues[0].line > 1
+
+
+def test_e1022_character_outside_windows_1252_in_a_header_field():
+    raw, issues = fxf.bes_to_fxf(task(Title="Item \u2603 Example"), ITEM_PATH)
+    assert [(i.code, i.line) for i in issues] == [("E1022", 5)]
+    assert "U+2603" in issues[0].message
+    assert b"Subject: Item ? Example\r\n" in raw
+
+
+def test_e1022_character_outside_windows_1252_in_the_action_script():
+    _raw, issues = fxf.bes_to_fxf(task(ActionScript="// \u4e2d"), ITEM_PATH)
+    assert [i.code for i in issues] == ["E1022"]
+
+
+def test_w1020_character_outside_windows_1252_in_the_description():
+    _raw, issues = fxf.bes_to_fxf(task(Description="<P>\u2603</P>"), ITEM_PATH)
+    assert [(i.code, i.line) for i in issues] == [("W1020", 6)]
+
+
+def test_windows_1252_characters_are_fine_everywhere():
+    text = "Item \u00e9 \u2014 \u20ac"
+    _raw, issues = fxf.bes_to_fxf(task(Title=text, Description=text), ITEM_PATH)
+    assert issues == []
+
+
+def test_w1022_newline_inside_a_relevance_string():
+    _raw, issues = fxf.bes_to_fxf(task(Relevance='exists file "a\nb"'), ITEM_PATH)
+    assert [(i.code, i.line) for i in issues] == [("W1022", 7)]
+
+
+def test_newline_outside_relevance_strings_is_fine():
+    _raw, issues = fxf.bes_to_fxf(
+        task(Relevance='exists file "a"\nor exists file "b"'), ITEM_PATH
+    )
+    assert issues == []
+
+
+def test_build_site_skips_folders_with_no_content(tmp_path):
+    (tmp_path / "siteConfig.xml").write_text(
+        "<SiteConfig><BesFileDir>Content</BesFileDir></SiteConfig>"
+    )
+    (tmp_path / "Content" / "superseded").mkdir(parents=True)
+    (tmp_path / "Content" / "superseded" / "digest.xml").write_text("<x/>")
+    assert fxf.build_site_fxf(tmp_path, "superseded") == (None, [])
+
+
+def test_build_site_needs_a_bes_file_dir(tmp_path):
+    (tmp_path / "siteConfig.xml").write_text("<SiteConfig></SiteConfig>")
+    with pytest.raises(ValueError, match="BesFileDir"):
+        fxf.build_site_fxf(tmp_path, "Top")
+
+
+def test_build_site_reports_issues_by_file(tmp_path):
+    content = tmp_path / "Content" / "Top"
+    content.mkdir(parents=True)
+    (tmp_path / "siteConfig.xml").write_text(
+        "<SiteConfig><BesFileDir>Content</BesFileDir></SiteConfig>"
+    )
+    (content / "7 Item - Example.bes").write_bytes(task(Title="A\nB"))
+    built, issues = fxf.build_site_fxf(tmp_path, "Top")
+    assert built is not None
+    assert [(p.name, i.code) for p, i in issues] == [("7 Item - Example.bes", "E1020")]
