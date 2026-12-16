@@ -461,3 +461,32 @@ def test_bad_fixture_reports_only_its_own_code(capsys, path):
         if "[" in line
     }
     assert codes == {path.name.split("-", 1)[0]}
+
+
+def test_runs_as_a_script_for_the_local_hook():
+    """.pre-commit-config.yaml's bes-gather-check-local runs the file directly."""
+    import subprocess
+    import sys
+
+    script = REPO / "pre_commit_bigfix" / "bes_gather_check.py"
+    result = subprocess.run(
+        [sys.executable, str(script), str(GOOD)],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=str(REPO),
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_repo_runs_the_hook_on_itself():
+    config = yaml.safe_load((REPO / ".pre-commit-config.yaml").read_text("utf-8"))
+    local = [
+        hook
+        for repo in config["repos"]
+        if repo["repo"] == "local"
+        for hook in repo["hooks"]
+    ]
+    (hook,) = [h for h in local if h["id"] == f"{HOOK_ID}-local"]
+    assert hook["entry"] == "python pre_commit_bigfix/bes_gather_check.py"
+    assert hook["files"] == r"\.(bes|fxf)$"
