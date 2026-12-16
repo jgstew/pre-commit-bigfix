@@ -939,3 +939,21 @@ def diff_normalized(first, second):
         for path in paths
         if one.get(path) != two.get(path)
     ]
+
+
+# --- BES -> FXF -------------------------------------------------------------------
+
+
+def bes_to_fxf(bes, path, folder=(), site_relevance=None):
+    """Write one BES item as a site-flavour FXF; return (bytes or None, issues)."""
+    raise NotImplementedError
+
+
+def build_site_fxf(source_dir, top):
+    """Write `<top>.fxf` for a repository site checkout; return (bytes, issues)."""
+    raise NotImplementedError
+
+
+def iso_to_period(iso):
+    """Turn an ISO 8601 evaluation period (`PT12H`) into FXF's H:M:S (`12:0:0`)."""
+    raise NotImplementedError
