@@ -311,3 +311,16 @@ def _parse_multipart(part, lines, start, end, issues, boundaries):
         _parse_entity(lines, seg_start, seg_end, part.content_type, issues, boundaries)
         for seg_start, seg_end in segments
     ]
+
+
+STRUCTURE_CODES = {}
+
+
+def check_fxf(document):
+    """Check a parsed FxfDocument beyond what parsing finds; return issues."""
+    raise NotImplementedError
+
+
+def validate_fxf(raw):
+    """Parse and check FXF bytes; return every issue, sorted by line."""
+    raise NotImplementedError

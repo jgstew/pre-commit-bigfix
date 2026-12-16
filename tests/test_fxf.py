@@ -381,3 +381,228 @@ def test_every_truncation_of_the_golden_file_parses_without_raising():
     raw = GOLDEN.read_bytes()
     for cut in range(0, len(raw), 37):
         fxf.parse_fxf(raw[:cut])
+
+
+# --- Phase 2: structure checks ---------------------------------------------------------
+#
+# validate_fxf(raw) returns the parser's issues plus check_fxf()'s, sorted by
+# line. Each tests/examples/FXF-BES/bad/<code>-*.fxf is minimal.fxf with one
+# change and must report <code>; minimal.fxf, the golden site FXF and the
+# client fixtures must report nothing. Accepted value forms come from a local
+# corpus run over real platform output (BES Support, a client's __BESData).
+
+BAD = EXAMPLES / "bad"
+MINIMAL = EXAMPLES / "minimal.fxf"
+BAD_FXF = sorted(BAD.glob("*.fxf"))
+INLINE_ONLY = {"E1009"}  # needs non-ASCII bytes, which this repo's hooks reject
+
+
+def codes_of(raw):
+    return [issue.code for issue in fxf.validate_fxf(raw)]
+
+
+def issue_for(raw, code):
+    found = [issue for issue in fxf.validate_fxf(raw) if issue.code == code]
+    assert found, f"no {code} in {fxf.validate_fxf(raw)}"
+    return found[0]
+
+
+@pytest.mark.parametrize("path", BAD_FXF, ids=lambda p: p.name)
+def test_bad_fixture_reports_its_code(path):
+    code = path.name.split("-", 1)[0]
+    assert code in codes_of(path.read_bytes())
+
+
+@pytest.mark.parametrize(
+    "path",
+    [MINIMAL, GOLDEN, *sorted(CLIENT.glob("*.fxf"))],
+    ids=lambda p: p.name,
+)
+def test_clean_fixture_reports_nothing(path):
+    assert fxf.validate_fxf(path.read_bytes()) == []
+
+
+def test_every_structure_code_has_a_bad_fixture_or_inline_case():
+    fixture_codes = {path.name.split("-", 1)[0] for path in BAD_FXF}
+    assert set(fxf.STRUCTURE_CODES) == fixture_codes | INLINE_ONLY
+
+
+def test_structure_codes_are_documented():
+    for code, meaning in fxf.STRUCTURE_CODES.items():
+        assert code[0] in "EW" and len(code) == 5 and meaning
+
+
+def test_e1009_undefined_windows_1252_byte_is_reported_at_its_line():
+    raw = MINIMAL.read_bytes().replace(b"Subject: Example Item", b"Subject: \x81")
+    issue = issue_for(raw, "E1009")
+    assert issue.line == 10
+
+
+def test_cp1252_text_alone_is_clean():
+    raw = MINIMAL.read_bytes().replace(
+        b"Subject: Example Item", "Subject: Item \u00e9".encode("cp1252")
+    )
+    assert codes_of(raw) == []
+
+
+@pytest.mark.parametrize(
+    "code, line",
+    [
+        ("E1003", 10),  # the item's first header
+        ("E1004", 18),  # X-Fixlet-Type
+        ("E1006", 14),  # X-Fixlet-Default-Action
+        ("E1008", 17),  # SuccessCriteria
+        ("E1010", 13),  # the line itself
+        ("E1011", 4),  # X-Relevance-Evaluation-Period
+        ("E1012", 11),  # X-Relevant-When
+        ("E1014", 16),  # X-Fixlet-Source-Release-Date
+        ("E1015", 10),  # Subject
+        ("E1016", 12),  # X-Fixlet-ID
+    ],
+)
+def test_issue_points_at_the_offending_line(code, line):
+    (path,) = [p for p in BAD_FXF if p.name.startswith(code)]
+    assert issue_for(path.read_bytes(), code).line == line
+
+
+def test_e1005_points_at_the_second_use_and_names_the_first():
+    (path,) = [p for p in BAD_FXF if p.name.startswith("E1005")]
+    issue = issue_for(path.read_bytes(), "E1005")
+    first = fxf.parse_fxf(path.read_bytes())
+    lines = [item.header_line("X-Fixlet-ID") for item, _ in first.walk_items()]
+    assert issue.line == lines[1]
+    assert f"line {lines[0]}" in issue.message
+
+
+def test_e1007_both_directions():
+    """A link to no action part, and an action part no link points at."""
+    raw = MINIMAL.read_bytes().replace(b"Content-id: Action1", b"Content-id: Action9")
+    messages = [i.message for i in fxf.validate_fxf(raw) if i.code == "E1007"]
+    assert any("cid:Action1" in m for m in messages)
+    assert any("Action9" in m for m in messages)
+
+
+def test_e1008_unknown_content_id():
+    raw = MINIMAL.read_bytes().replace(
+        b'ActionSuccessCriteria ContentID="Action1"',
+        b'ActionSuccessCriteria ContentID="Action5"',
+    )
+    assert "E1008" in codes_of(raw)
+
+
+def test_e1010_control_character_in_a_header_value():
+    raw = MINIMAL.read_bytes().replace(
+        b"Subject: Example Item", b"Subject: Ex\x01ample"
+    )
+    assert issue_for(raw, "E1010").line == 10
+
+
+def test_e1015_empty_subject():
+    raw = MINIMAL.read_bytes().replace(b"Subject: Example Item", b"Subject: ")
+    assert "E1015" in codes_of(raw)
+
+
+def test_e1015_255_characters_is_fine():
+    raw = MINIMAL.read_bytes().replace(b"Example Item", b"x" * 255)
+    assert "E1015" not in codes_of(raw)
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "2147483648", "07x", ""])
+def test_e1016_fixlet_id_out_of_range_or_not_a_number(value):
+    raw = MINIMAL.read_bytes().replace(
+        b"X-Fixlet-ID: 7", f"X-Fixlet-ID: {value}".encode()
+    )
+    assert "E1016" in codes_of(raw)
+
+
+@pytest.mark.parametrize("value", ["1", "2147483647", "007"])
+def test_fixlet_id_in_range_is_fine(value):
+    raw = MINIMAL.read_bytes().replace(
+        b"X-Fixlet-ID: 7", f"X-Fixlet-ID: {value}".encode()
+    )
+    assert "E1016" not in codes_of(raw)
+
+
+@pytest.mark.parametrize(
+    "value", ["0:0:1", "12:0:0", "168:00:00", "", "1 day", "2 days"]
+)
+def test_evaluation_period_forms_the_platform_writes(value):
+    raw = MINIMAL.read_bytes().replace(
+        b"X-Relevance-Evaluation-Period: 0:0:1",
+        (
+            f"X-Relevance-Evaluation-Period: {value}".rstrip().encode()
+            if value
+            else b"X-Relevance-Evaluation-Period: "
+        ),
+    )
+    assert "E1011" not in codes_of(raw)
+
+
+@pytest.mark.parametrize("value", ["1 hour", "PT12H", "1:2", "a:b:c", "1:60:0"])
+def test_evaluation_period_forms_rejected(value):
+    raw = MINIMAL.read_bytes().replace(
+        b"X-Relevance-Evaluation-Period: 0:0:1",
+        f"X-Relevance-Evaluation-Period: {value}".encode(),
+    )
+    assert "E1011" in codes_of(raw)
+
+
+@pytest.mark.parametrize(
+    "value", ["", "16 Dec 2026", "9 Jun 2008", "12/16/2026", "8/28/2026", "2026-12-16"]
+)
+def test_release_date_forms_the_platform_writes(value):
+    raw = MINIMAL.read_bytes().replace(
+        b"X-Fixlet-Source-Release-Date: 16 Dec 2026",
+        f"X-Fixlet-Source-Release-Date: {value}".encode(),
+    )
+    assert "E1014" not in codes_of(raw)
+
+
+@pytest.mark.parametrize(
+    "value", ["16.12.2026", "31 Feb 2026", "13/45/2026", "2026-13-01", "Dec 2026"]
+)
+def test_release_date_forms_rejected(value):
+    raw = MINIMAL.read_bytes().replace(
+        b"X-Fixlet-Source-Release-Date: 16 Dec 2026",
+        f"X-Fixlet-Source-Release-Date: {value}".encode(),
+    )
+    assert "E1014" in codes_of(raw)
+
+
+def test_w1000_once_per_file_at_the_first_lf_line():
+    raw = MINIMAL.read_bytes().replace(b"\r\n", b"\n", 2)
+    found = [i for i in fxf.validate_fxf(raw) if i.code == "W1000"]
+    assert [i.line for i in found] == [1]
+
+
+def test_client_flavour_skips_the_action_cross_checks():
+    """Client files name a Default-Action but carry no action parts or links."""
+    raw = (CLIENT / "Fixlet 101.fxf").read_bytes()
+    assert "X-Fixlet-Default-Action: Action1" in raw.decode()
+    assert codes_of(raw) == []
+
+
+def test_signed_files_are_not_checked_as_content():
+    raw = crlf(
+        "MIME-Version: 1.0",
+        'Content-Type: multipart/signed; boundary="S1"',
+        "",
+        "--S1",
+        "Content-Type: text/plain",
+        "",
+        "x",
+        "--S1--",
+    )
+    assert codes_of(raw) == []
+
+
+def test_validate_fxf_is_sorted_by_line():
+    raw = (
+        (BAD / "E1012-empty-relevance.fxf")
+        .read_bytes()
+        .replace(
+            b"X-Relevance-Evaluation-Period: 0:0:1", b"X-Relevance-Evaluation-Period: x"
+        )
+    )
+    lines = [i.line for i in fxf.validate_fxf(raw)]
+    assert lines == sorted(lines) and len(lines) >= 2
