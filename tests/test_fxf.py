@@ -1572,7 +1572,7 @@ def test_e1025_bes_element_fxf_does_not_carry():
         b"<Domain>BESC</Domain>", b"<Domain>BESC</Domain>\n<Delay>PT1H</Delay>"
     )
     issues = fxf.check_bes_round_trip(bes, ITEM_PATH)
-    assert [(i.code, i.line) for i in issues] == [("E1025", 12)]
+    assert [(i.code, i.line) for i in issues] == [("E1025", 11)]
     assert "Task[1]/Delay[1]" in issues[0].message
     assert "'PT1H'" in issues[0].message
 
@@ -1617,3 +1617,27 @@ def test_bes_round_trip_of_group_relevance_is_e1021_only():
 def test_bes_round_trip_of_a_baseline_is_skipped():
     bes = TASK.replace(b"<Task>", b"<Baseline>").replace(b"</Task>", b"</Baseline>")
     assert fxf.check_bes_round_trip(bes, ITEM_PATH) == []
+
+
+def test_fxf_diff_compares_unparsable_action_xml_as_text():
+    broken = minimal_with(b"</ActionSuccessCriteria>", b"")
+    assert fxf_diff(broken, broken) == []
+    assert fxf_diff(MIN, broken) != []
+
+
+def test_fxf_round_trip_skips_items_v1_does_not_convert():
+    raw = minimal_with(b"X-Fixlet-Type: Task", b"X-Fixlet-Type: Baseline")
+    assert fxf.check_fxf_round_trip(raw) == []
+
+
+def test_fxf_round_trip_of_an_item_with_a_bad_id_uses_a_placeholder():
+    raw = (BAD / "E1016-fixlet-id-not-a-number.fxf").read_bytes()
+    assert [i.code for i in fxf.check_fxf_round_trip(raw)] == []
+
+
+def test_e1025_attribute_the_writer_does_not_carry_is_at_its_element():
+    """How a root writes KeepStatistics is unknown: no FXF or BES corpus has it."""
+    bes = source_bes("3").replace(b'ID="2"', b'ID="2" KeepStatistics="true"')
+    issues = fxf.check_bes_round_trip(bes, source_by_id()["3"])
+    assert [(i.code, i.line) for i in issues] == [("E1025", 16)]
+    assert "@KeepStatistics" in issues[0].message

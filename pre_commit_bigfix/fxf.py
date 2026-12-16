@@ -877,69 +877,6 @@ def _action_xml(item):
     return found
 
 
-# --- Comparing BES ----------------------------------------------------------------
-
-# Elements whose text the FXF writer puts on one line: each newline becomes a
-# space. Comparing them with newlines turned into spaces hides only that.
-FLATTENED_ELEMENTS = frozenset({"Description", "Relevance"})
-# Elements the FXF format does not carry at all.
-DROPPED_ELEMENTS = frozenset({"Domain"})
-
-
-def normalize_bes(bes):
-    """Reduce BES bytes to {path: value}, known losses normalized away.
-
-    A path names an element by tag and position among same-tag siblings
-    (`Fixlet[1]/Relevance[2]`), plus `/@Name` for an attribute. Only leaf text
-    and attributes are kept: whitespace between elements is layout. An empty
-    element counts as absent (the writer emits `X-Fixlet-Category:` with no
-    value whether or not the BES had a Category). The root's own attributes
-    (the schema location) and DROPPED_ELEMENTS are left out.
-    """
-    root = etree.fromstring(bes, _XML_PARSER)
-    found = {}
-    for child in _elements(root):
-        _flatten(child, "", found)
-    return found
-
-
-def _elements(parent):
-    return [child for child in parent if isinstance(child.tag, str)]
-
-
-def _flatten(element, prefix, found):
-    if element.tag in DROPPED_ELEMENTS:
-        return
-    siblings = [e for e in _elements(element.getparent()) if e.tag == element.tag]
-    path = f"{prefix}{element.tag}[{siblings.index(element) + 1}]"
-    for name, value in element.attrib.items():
-        found[f"{path}/@{name}"] = value
-    children = _elements(element)
-    if children:
-        for child in children:
-            _flatten(child, path + "/", found)
-        return
-    text = element.text or ""
-    if element.tag in FLATTENED_ELEMENTS:
-        text = text.replace("\r\n", " ").replace("\n", " ")
-    if text:
-        found[path] = text
-
-
-def diff_normalized(first, second):
-    """Return [(path, first_value, second_value)] where two BES documents differ.
-
-    A value is None where that document has nothing at the path.
-    """
-    one, two = normalize_bes(first), normalize_bes(second)
-    paths = list(one) + [path for path in two if path not in one]
-    return [
-        (path, one.get(path), two.get(path))
-        for path in paths
-        if one.get(path) != two.get(path)
-    ]
-
-
 # --- BES -> FXF -------------------------------------------------------------------
 #
 # The writer reproduces what a BigFix 11 root publishes for a repository site,
@@ -1366,21 +1303,313 @@ def iso_to_period(iso):
     return f"{total // 3600}:{total % 3600 // 60}:{total % 60}"
 
 
-# --- Round trips ------------------------------------------------------------------
+# --- Comparing BES ----------------------------------------------------------------
 
-KNOWN_LOSSY = {}
+# Every difference a round trip may make without a finding. normalize_bes and
+# diff_fxf_items apply them; the tests hold, for each, a pair that must compare
+# equal and a near miss that must not. Anything else a round trip changes is
+# E1025.
+KNOWN_LOSSY = {
+    # BES -> FXF -> BES
+    "layout": "the XML declaration, comments, CDATA or escaped text, whitespace "
+    "between elements, and the root's schema-location attributes",
+    "domain": "<Domain> is not carried by FXF",
+    "empty-is-absent": "an empty element equals an absent one (X-Fixlet-Category "
+    "is always written; an action with no link text gets an empty link)",
+    "line-breaks": "a line break in Description, Relevance, SuccessCriteria or a "
+    "field written as a header becomes one space (E1020 and W1022 report the "
+    "cases that change meaning)",
+    "header-whitespace": "a header field loses leading whitespace, relevance "
+    "surrounding whitespace",
+    "period-form": "an EvaluationPeriod compares as a duration (PT90M = PT1H30M)",
+    "charset": "a character windows-1252 cannot hold compares as '?' (E1022 and "
+    "W1020 report it)",
+    # FXF -> BES -> FXF
+    "fxf-header-order": "the order of an item's headers",
+    "fxf-structure": "boundaries, MIME-Version, and Content-Type parameters",
+    "fxf-inherited-relevance": "relevance an item repeats from its folders",
+    "fxf-empty-is-absent": "a header with no value equals an absent one",
+    "fxf-date-form": "a release date compares as a date (12/16/2026 = 16 Dec 2026)",
+    "fxf-period-form": "a property period compares as a duration (1 day = 24:0:0)",
+    "fxf-html-markup": "the text/html part compares by Description and link text, "
+    "not markup; the generated Analysis activation link is not compared",
+    "fxf-action-xml-layout": "SuccessCriteria and ActionSettings headers compare "
+    "as XML, not text",
+}
+
+# Elements whose text the FXF writer puts on one line ("line-breaks").
+FLATTENED_ELEMENTS = frozenset({"Description", "Relevance", "SuccessCriteria"})
+# Elements the FXF format does not carry at all ("domain").
+DROPPED_ELEMENTS = frozenset({"Domain"})
+
+
+def normalize_bes(bes):
+    """Reduce BES bytes to {path: value}, KNOWN_LOSSY differences normalized away.
+
+    A path names an element by tag and position among same-tag siblings
+    (`Fixlet[1]/Relevance[2]`), plus `/@Name` for an attribute. Only leaf text
+    and attributes are kept: whitespace between elements is layout. An empty
+    element counts as absent. The root's own attributes and DROPPED_ELEMENTS
+    are left out.
+    """
+    root = etree.fromstring(bes, _XML_PARSER)
+    found = {}
+    for child in _elements(root):
+        _flatten(child, "", found)
+    return found
+
+
+def _elements(parent):
+    return [child for child in parent if isinstance(child.tag, str)]
+
+
+def _flatten(element, prefix, found):
+    if element.tag in DROPPED_ELEMENTS:
+        return
+    siblings = [e for e in _elements(element.getparent()) if e.tag == element.tag]
+    path = f"{prefix}{element.tag}[{siblings.index(element) + 1}]"
+    for name, value in element.attrib.items():
+        value = _charset(value)
+        if name == "EvaluationPeriod":
+            value = iso_to_period(value) or value
+        found[f"{path}/@{name}"] = value
+    children = _elements(element)
+    if children:
+        for child in children:
+            _flatten(child, path + "/", found)
+        return
+    text = _charset(element.text or "")
+    if element.tag in FLATTENED_ELEMENTS or element.tag in HEADER_TEXT_ELEMENTS:
+        text = _flat(text)
+    if element.tag in HEADER_TEXT_ELEMENTS:
+        text = text.lstrip(" \t")
+    elif element.tag == "Relevance":
+        text = text.strip()
+    if text:
+        found[path] = text
+
+
+def _charset(text):
+    return "".join(c if _in_charset(c) else "?" for c in text)
+
+
+def diff_normalized(first, second):
+    """Return [(path, first_value, second_value)] where two BES documents differ.
+
+    A value is None where that document has nothing at the path.
+    """
+    return _diff(normalize_bes(first), normalize_bes(second))
+
+
+def _diff(one, two):
+    paths = list(one) + [path for path in two if path not in one]
+    return [
+        (path, one.get(path), two.get(path))
+        for path in paths
+        if one.get(path) != two.get(path)
+    ]
+
+
+# --- Comparing FXF items ----------------------------------------------------------
+
+# Headers that are structure, or compared some other way, not as headers.
+# X-Fixlet-ID travels as the file name, not in the BES, so a round trip hands
+# it over rather than carrying it; check_fxf checks it (E1005, E1016).
+UNCOMPARED_HEADERS = frozenset(
+    {"content-type", "mime-version", "x-relevant-when", "x-fixlet-id"}
+)
+# Known headers compare by one spelling: the platform writes some in either case.
+CANONICAL_HEADER_NAMES = {
+    name.lower(): name
+    for name in (
+        "Subject",
+        "X-Fixlet-ID",
+        "X-Fixlet-Type",
+        "X-Fixlet-Default-Action",
+        *(header for header, _ in HEADER_ELEMENTS),
+    )
+}
+ACTION_XML_HEADER_NAMES = {
+    "successcriteria": "SuccessCriteria",
+    "actionsettings": "ActionSettings",
+}
 
 
 def diff_fxf_items(first, first_ancestors, second, second_ancestors):
-    """Return [(path, first_value, second_value)] where two FXF items differ."""
-    raise NotImplementedError
+    """Return [(path, first_value, second_value)] where two FXF items differ.
+
+    Items compare as content, KNOWN_LOSSY's fxf- differences normalized away:
+    headers by name and value, relevance less what is inherited, the
+    Description and each action's link text, each part's type and body, and
+    each analysis property. Unlike a BES comparison this sees parts that
+    fxf_to_bes cannot map, so it catches what that conversion drops.
+    """
+    return _diff(
+        _canonical_item(first, first_ancestors),
+        _canonical_item(second, second_ancestors),
+    )
+
+
+def _canonical_item(item, ancestors):
+    found = {}
+    for index, relevance in enumerate(_own_relevance(item, ancestors), 1):
+        found[f"relevance {index}"] = relevance.strip()
+    seen = {}
+    for header in item.headers:
+        name = header.name.lower()
+        if name in UNCOMPARED_HEADERS or header.value == "":
+            continue
+        if name in ACTION_XML_HEADER_NAMES:
+            key, value = _canonical_action_xml(
+                ACTION_XML_HEADER_NAMES[name], header.value
+            )
+        else:
+            value = header.value
+            if name == "x-fixlet-source-release-date":
+                value = _iso_date(value) or value
+            key = f"header {CANONICAL_HEADER_NAMES.get(name, header.name)}"
+        seen[key] = seen.get(key, 0) + 1
+        found[key if seen[key] == 1 else f"{key} [{seen[key]}]"] = value
+    html = next((p for p in item.parts if p.content_type == "text/html"), None)
+    description, links = _split_html(html.body if html else "")
+    found["description"] = description
+    templates = set()
+    for index, part in enumerate(item.parts, 1):
+        if part is html:
+            continue
+        content_id = part.header("Content-id") or f"#{index}"
+        if part.content_type == ANALYSIS_TEMPLATE and part.inner is not None:
+            templates.add(content_id)
+            for number, prop in enumerate(part.inner.parts, 1):
+                key = f"property {prop.header('X-Property-ID') or '#' + str(number)}"
+                found[f"{key} type"] = prop.content_type
+                found[f"{key} name"] = prop.header("Subject", "")
+                period = prop.header("X-Relevance-Evaluation-Period", "")
+                found[f"{key} period"] = (
+                    iso_to_period(period_to_iso(period) or "") or period
+                )
+                found[f"{key} body"] = prop.body
+            continue
+        found[f"part {content_id} type"] = part.content_type
+        found[f"part {content_id} body"] = part.body
+    for content_id, text in links.items():
+        if content_id not in templates:
+            found[f"link {content_id}"] = " | ".join(text)
+    return {key: value for key, value in found.items() if value != ""}
+
+
+def _canonical_action_xml(header, value):
+    try:
+        holder = etree.fromstring(value.encode("utf-8"), _BLANKLESS_PARSER)
+    except etree.XMLSyntaxError:
+        return f"{header} (unparsed)", value
+    inner = " ".join(_one_line(child) for child in _elements(holder))
+    return f"{header} {holder.get('ContentID')}", inner
+
+
+# --- Round trips ------------------------------------------------------------------
+
+SHORT = 60  # characters of each value an E1025 message shows
 
 
 def check_bes_round_trip(bes, path):
-    """Write BES as FXF and back; return the findings (E1020-E1025)."""
-    raise NotImplementedError
+    """Write BES as FXF and back; return the findings, at lines of the BES file.
+
+    The findings are the writer's own (E1020-E1022, W1020, W1022), structure
+    problems of the FXF it writes (reported at the content element's line,
+    since the FXF's own lines are not the user's), E1024 when the FXF does
+    not convert back to valid BES, and E1025 for each difference KNOWN_LOSSY
+    does not allow, at the line of the element that changed.
+    """
+    raw, issues = bes_to_fxf(bes, path)
+    if raw is None:
+        return issues
+    root = etree.fromstring(bes, _XML_PARSER)
+    content_line = _elements(root)[0].sourceline
+    issues += [
+        FxfIssue(
+            content_line,
+            issue.code,
+            f"in the FXF this item is written as: {issue.message}",
+        )
+        for issue in validate_fxf(raw)
+    ]
+    # A structure problem can leave no item to read back; then there is
+    # nothing more to compare.
+    for item, ancestors in list(parse_fxf(raw).walk_items())[:1]:
+        back, found = fxf_to_bes(item, ancestors)
+        issues += [FxfIssue(content_line, issue.code, issue.message) for issue in found]
+        for changed, before, after in diff_normalized(bes, back) if back else ():
+            issues.append(
+                FxfIssue(
+                    _element_line(root, changed) or content_line,
+                    "E1025",
+                    f"{changed} does not survive the FXF round trip: "
+                    f"{_short(before)} becomes {_short(after)}",
+                )
+            )
+    return sorted(issues, key=lambda issue: issue.line)
 
 
 def check_fxf_round_trip(raw):
-    """Convert each site FXF item to BES and back; return the findings."""
-    raise NotImplementedError
+    """Convert each site FXF item to BES and back; return the findings.
+
+    Client and signed files give []: a client file lacks the parts a round
+    trip needs. Each item gives E1024 when it does not convert to valid BES
+    and E1025 for each difference KNOWN_LOSSY does not allow between the item
+    and the FXF its BES is written as again.
+    """
+    document = parse_fxf(raw)
+    if document.flavour != "site":
+        return []
+    issues = []
+    for item, ancestors in document.walk_items():
+        bes, found = fxf_to_bes(item, ancestors)
+        issues += found
+        if bes is None:
+            continue
+        fixlet_id = item.header("X-Fixlet-ID", "")
+        if not (fixlet_id.isascii() and fixlet_id.isdigit()):
+            fixlet_id = PLACEHOLDER_ID
+        folder = [digest.header("Subject", "") or "Site" for digest in ancestors]
+        # fxf_to_bes writes only types bes_to_fxf writes, and no
+        # GroupRelevance, so this always gives an FXF.
+        written_raw, found = bes_to_fxf(
+            bes, Path(f"{fixlet_id} item.bes"), folder=folder
+        )
+        issues += [FxfIssue(item.line, issue.code, issue.message) for issue in found]
+        again = list(parse_fxf(written_raw).walk_items())
+        for changed, before, after in diff_fxf_items(item, ancestors, *again[0]):
+            line = None
+            if changed.startswith("header "):
+                line = item.header_line(changed[7:].split(" [")[0])
+            issues.append(
+                FxfIssue(
+                    line or item.line,
+                    "E1025",
+                    f"{changed} does not survive the BES round trip: "
+                    f"{_short(before)} becomes {_short(after)}",
+                )
+            )
+    return sorted(issues, key=lambda issue: issue.line)
+
+
+def _element_line(root, path):
+    """The source line of the deepest element `path` (normalize_bes form) names."""
+    element, line = root, None
+    for step in path.split("/"):
+        match = re.fullmatch(r"([^\[@]+)\[(\d+)\]", step)
+        same = [e for e in _elements(element) if match and e.tag == match.group(1)]
+        index = int(match.group(2)) - 1 if match else 0
+        if index >= len(same):  # an attribute, or an element only the copy has
+            break
+        element = same[index]
+        line = element.sourceline
+    return line
+
+
+def _short(value):
+    if value is None:
+        return "nothing"
+    text = repr(value)
+    return text if len(text) <= SHORT else text[: SHORT - 4] + "...'"
