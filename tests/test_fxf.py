@@ -9,6 +9,7 @@ Analyses...), keep line numbers for findings, and never raise on bad input.
 tests/examples/FXF-BES/README.md says where every fixture came from.
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -621,6 +622,8 @@ def test_e1006_accepts_a_url_default_action():
         .replace(b'href="cid:Action1"', b'href="https://example.com/readme.html"')
         .replace(b"Content-id: Action1\r\n", b"")
     )
+    # the action part is gone, so is its SuccessCriteria header
+    raw = re.sub(rb"SuccessCriteria: [^\r]*\r\n", b"", raw)
     raw = (
         raw[: raw.index(b"--F7\r\nContent-Type: application")]
         + b"--F7--\r\n--D1D--\r\n"

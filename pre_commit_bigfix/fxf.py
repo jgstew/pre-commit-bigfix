@@ -356,6 +356,11 @@ RELEASE_DATE_FORMATS = ("%d %b %Y", "%m/%d/%Y", "%Y-%m-%d")
 RELEASE_DATE_RE = re.compile(
     r"^(?:\d{1,2} [A-Za-z]{3} \d{4}|\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2})$"
 )
+# A link group in the button area whose target is a URL rather than a cid: part.
+URL_LINK_RE = re.compile(
+    r"""<a\s[^>]*href\s*=\s*["']https?://[^"']*["'][^>]*>\s*<!--\s*StartBESFixletLink""",
+    re.IGNORECASE,
+)
 CID_LINK_RE = re.compile(r"""href\s*=\s*["']cid:([^"']+)["']""", re.IGNORECASE)
 CONTROL_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 MAX_ID = 2147483647
@@ -556,7 +561,9 @@ def _check_actions(item, issues):
                 )
             )
     default = item.header("X-Fixlet-Default-Action")
-    if default is not None and default not in actions:
+    # A URL action has no part: its link is a plain http(s) href, by ID only.
+    url_links = html is not None and URL_LINK_RE.search(html.body)
+    if default is not None and default not in actions and not url_links:
         issues.append(
             FxfIssue(
                 item.header_line("X-Fixlet-Default-Action"),
