@@ -1,0 +1,22 @@
+x-bes-textfields-hash: sha256,not-a-hash
+MIME-Version: 1.0
+Character-Set: windows-1252
+Subject: Example Client Task
+Content-Type: multipart/digest; boundary = "B1"
+
+
+--B1
+Subject: Example Client Task
+X-Relevant-When: true
+X-Fixlet-ID: 101
+X-Fixlet-Type: Task
+Content-Type: multipart/related; boundary = "R1"
+
+
+--R1
+Content-Type: text/html; charset=us-ascii
+
+<custom>
+--R1--
+
+--B1--
