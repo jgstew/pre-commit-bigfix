@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<BES xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="BES.xsd">
+	<Analysis>
+		<Title>Inventory - Example</Title>
+		<Description><![CDATA[<P>Example Analysis with two properties.</P>]]></Description>
+		<Relevance>exists client</Relevance>
+		<Source>Internal</Source>
+		<SourceID>jgstew</SourceID>
+		<SourceReleaseDate>2026-12-16</SourceReleaseDate>
+		<MIMEField>
+			<Name>x-fixlet-modification-time</Name>
+			<Value>Wed, 16 Dec 2026 12:00:00 +0000</Value>
+		</MIMEField>
+		<Domain>BESC</Domain>
+		<Property Name="Operating System Name" ID="1" EvaluationPeriod="PT12H"><![CDATA[name of operating system]]></Property>
+		<Property Name="Client Version" ID="2" EvaluationPeriod="PT6H"><![CDATA[version of client as string]]></Property>
+	</Analysis>
+</BES>

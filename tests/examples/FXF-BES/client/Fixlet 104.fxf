@@ -1,0 +1,41 @@
+x-bes-textfields-hash: sha256,0557938d5c8c703f99083e771e43fe8e585624f6e7d5eabd139a2960ede4da65
+MIME-Version: 1.0
+Character-Set: windows-1252
+Subject: Example Client Analysis
+Content-Type: multipart/digest; boundary = "bA27zbPQ_W=Example+Boundary)0004"
+
+
+--bA27zbPQ_W=Example+Boundary)0004
+Subject: Example Client Analysis
+X-Relevant-When: true
+X-Relevant-When: true
+X-Fixlet-ID: 104
+X-Fixlet-Type: Analysis
+X-Fixlet-Source: Custom
+X-Fixlet-Source-ID: example
+X-Fixlet-Source-Release-Date: 8/28/2026
+Content-Type: multipart/related; boundary = "ipRY1eg+Example,Related,0004"
+
+
+--ipRY1eg+Example,Related,0004
+Content-Type: text/html; charset=us-ascii
+
+<custom>
+--ipRY1eg+Example,Related,0004
+Content-id: Action1
+Content-Type: application/x-bigfix-analysis-template
+
+Content-Type: multipart/related; boundary="F68A"
+
+--F68A
+Content-Type: application/x-bigfix-itclient-property
+Subject: Client Version
+X-Property-ID: 1
+X-Relevance-Evaluation-Period: 1 day
+
+version of client as string
+--F68A--
+
+--ipRY1eg+Example,Related,0004--
+
+--bA27zbPQ_W=Example+Boundary)0004--

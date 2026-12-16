@@ -1,0 +1,28 @@
+x-bes-textfields-hash: sha256,2da05eab853c861ead6f4262245e983d086d5d47b3a07a1acc7a7a362c5372ab
+MIME-Version: 1.0
+Character-Set: windows-1252
+Subject: Example Client Task
+Content-Type: multipart/digest; boundary = "Qx'7(z,=:?Example.Boundary.0001"
+
+
+--Qx'7(z,=:?Example.Boundary.0001
+Subject: Example Client Task
+X-Relevant-When: true
+X-Relevant-When: true
+X-Fixlet-ID: 101
+X-Fixlet-Type: Task
+X-Fixlet-Default-Action: Action1
+X-Fixlet-Source: Internal
+X-Fixlet-Source-Severity: 
+X-Fixlet-Source-ID: 
+X-Fixlet-Source-Release-Date: 12/16/2026
+Content-Type: multipart/related; boundary = "a_7J)R5j5('Example.Related.0001"
+
+
+--a_7J)R5j5('Example.Related.0001
+Content-Type: text/html; charset=us-ascii
+
+<custom>
+--a_7J)R5j5('Example.Related.0001--
+
+--Qx'7(z,=:?Example.Boundary.0001--
