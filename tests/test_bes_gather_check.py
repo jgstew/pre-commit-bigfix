@@ -528,3 +528,18 @@ def test_release_notes_announce_the_hook_for_this_version():
     section = notes.split(f"## v{__version__}\n", 1)[1].split("\n## ", 1)[0]
     assert HOOK_ID in section
     assert "### Added" in section
+
+
+def test_bes_that_fails_the_schema_is_left_to_bes_schema_validate(tmp_path, capsys):
+    """Review: an action with no ActionScript crashed the hook."""
+    path = tmp_path / BES_NAME
+    path.write_bytes(
+        bes_task().replace(
+            b'<ActionScript MIMEType="application/x-Fixlet-Windows-Shell">// nothing</ActionScript>\n',
+            b"",
+        )
+    )
+    assert hook_module().main([str(path)]) == 0
+    assert "skipped, not valid against BES.xsd (bes-schema-validate reports it)" in (
+        capsys.readouterr().out
+    )
