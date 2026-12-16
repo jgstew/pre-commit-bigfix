@@ -636,3 +636,320 @@ def test_e1006_still_fires_when_there_is_no_url_link_either():
         b"X-Fixlet-Default-Action: Action1", b"X-Fixlet-Default-Action: Link1"
     )
     assert "E1006" in codes_of(raw)
+
+
+# --- Phase 3: fxf_to_bes ---------------------------------------------------------------
+#
+# fxf_to_bes(item, ancestors) -> (bes_bytes, issues) rebuilds BES XML from one
+# FXF item. normalize_bes()/diff_normalized() compare BES documents with the
+# known losses normalized away (Phase 5 pins each of those rules). Baselines
+# and ComputerGroups are not converted in v1: fxf_to_bes returns (None, []).
+
+from lxml import etree  # noqa: E402
+
+SOURCE = EXAMPLES / "site" / "Source" / "Fixlets" / "Examples"
+
+
+def source_by_id():
+    return {p.name.split(" ", 1)[0]: p for p in SOURCE.rglob("*.bes")}
+
+
+def golden_items():
+    return {
+        item.header("X-Fixlet-ID"): (item, ancestors)
+        for item, ancestors in golden().walk_items()
+    }
+
+
+def to_bes(raw_or_id, fixlet_id=None):
+    """Convert one item: from the golden file by ID, or from raw FXF bytes."""
+    if isinstance(raw_or_id, bytes):
+        ((item, ancestors),) = list(fxf.parse_fxf(raw_or_id).walk_items())
+    else:
+        item, ancestors = golden_items()[raw_or_id]
+    bes, issues = fxf.fxf_to_bes(item, ancestors)
+    return bes, issues
+
+
+def tree(bes):
+    return etree.fromstring(bes)
+
+
+def first(bes, path):
+    found = tree(bes).find(path)
+    return None if found is None else found.text
+
+
+@pytest.mark.parametrize("fixlet_id", ["1", "2", "3", "4"])
+def test_golden_item_converts_to_schema_valid_bes(fixlet_id):
+    bes, issues = to_bes(fixlet_id)
+    assert issues == []
+    assert bes.startswith(b'<?xml version="1.0" encoding="UTF-8"?>')
+    from pre_commit_bigfix import bes_common
+
+    assert bes_common.schema_errors(bes, "item.bes") in ([], None)
+
+
+@pytest.mark.parametrize("fixlet_id", ["1", "2", "3", "4"])
+def test_golden_item_matches_its_source_after_normalizing(fixlet_id):
+    bes, _issues = to_bes(fixlet_id)
+    source = source_by_id()[fixlet_id].read_bytes()
+    assert fxf.diff_normalized(bes, source) == []
+
+
+@pytest.mark.parametrize(
+    "fixlet_id, element", [("1", "Task"), ("2", "Fixlet"), ("3", "Analysis")]
+)
+def test_fixlet_type_is_the_element(fixlet_id, element):
+    bes, _ = to_bes(fixlet_id)
+    (child,) = tree(bes)
+    assert child.tag == element
+
+
+@pytest.mark.parametrize("kind", ["Baseline", "ComputerGroup"])
+def test_baselines_and_groups_are_not_converted_in_v1(kind):
+    raw = MINIMAL.read_bytes().replace(
+        b"X-Fixlet-Type: Task", f"X-Fixlet-Type: {kind}".encode()
+    )
+    assert to_bes(raw) == (None, [])
+
+
+def test_title_from_subject():
+    bes, _ = to_bes("2")
+    assert first(bes, "Fixlet/Title") == "Two Actions - Example"
+
+
+def test_description_between_the_message_markers():
+    bes, _ = to_bes("2")
+    assert (
+        first(bes, "Fixlet/Description")
+        == "<P>Example Fixlet with two actions. It changes nothing.</P>"
+    )
+
+
+def test_description_without_markers_is_the_whole_html_body():
+    raw = MINIMAL.read_bytes().replace(
+        b"<!-- StartBESFixletMessage --><P>Example.</P><!-- EndBESFixletMessage -->",
+        b"<P>Plain.</P>",
+    )
+    bes, _ = to_bes(raw)
+    assert first(bes, "Task/Description").startswith("<P>Plain.</P>")
+
+
+def test_relevance_in_order():
+    bes, _ = to_bes("2")
+    assert [r.text for r in tree(bes).findall("Fixlet/Relevance")] == [
+        "windows of operating system",
+        'not exists file "C:\\Windows\\Temp\\pre-commit-bigfix-example.txt"',
+    ]
+
+
+def test_site_relevance_on_the_top_digest_is_not_added_to_items():
+    bes, _ = to_bes("3")
+    assert [r.text for r in tree(bes).findall("Analysis/Relevance")] == [
+        "exists client"
+    ]
+
+
+def test_inherited_ancestor_relevance_is_stripped():
+    """BES Support's FXFs repeat each folder's relevance on every item below it."""
+    raw = MINIMAL.read_bytes().replace(
+        b"X-Relevant-When: exists client",
+        b"X-Relevant-When: true\r\nX-Relevant-When: exists client",
+    )
+    bes, _ = to_bes(raw)
+    assert [r.text for r in tree(bes).findall("Task/Relevance")] == ["exists client"]
+
+
+def test_relevance_that_only_looks_inherited_is_kept_when_nothing_else_remains():
+    raw = MINIMAL.read_bytes().replace(
+        b"X-Relevant-When: exists client", b"X-Relevant-When: true"
+    )
+    bes, _ = to_bes(raw)
+    assert [r.text for r in tree(bes).findall("Task/Relevance")] == ["true"]
+
+
+@pytest.mark.parametrize(
+    "path, value",
+    [
+        ("Fixlet/Category", "Example"),
+        ("Fixlet/DownloadSize", "0"),
+        ("Fixlet/Source", "Internal"),
+        ("Fixlet/SourceID", "jgstew"),
+        ("Fixlet/SourceReleaseDate", "2026-12-16"),
+        ("Fixlet/SourceSeverity", "Low"),
+        ("Fixlet/CVENames", None),
+        ("Fixlet/SANSID", None),
+    ],
+)
+def test_header_to_element(path, value):
+    bes, _ = to_bes("2")
+    element = tree(bes).find(path)
+    assert element is not None, path
+    assert element.text == value
+
+
+def test_absent_headers_give_absent_elements():
+    bes, _ = to_bes("3")  # the Analysis has no severity, size, CVE or SANS
+    for name in ("DownloadSize", "SourceSeverity", "CVENames", "SANSID", "Domain"):
+        assert tree(bes).find(f"Analysis/{name}") is None, name
+
+
+@pytest.mark.parametrize(
+    "fxf_date, bes_date",
+    [
+        ("16 Dec 2026", "2026-12-16"),
+        ("9 Jun 2008", "2008-06-09"),
+        ("12/16/2026", "2026-12-16"),
+        ("8/28/2026", "2026-08-28"),
+        ("2026-12-16", "2026-12-16"),
+    ],
+)
+def test_release_date_forms_convert_to_iso(fxf_date, bes_date):
+    raw = MINIMAL.read_bytes().replace(b"16 Dec 2026", fxf_date.encode())
+    bes, _ = to_bes(raw)
+    assert first(bes, "Task/SourceReleaseDate") == bes_date
+
+
+def test_empty_release_date_is_left_out():
+    raw = MINIMAL.read_bytes().replace(
+        b"X-Fixlet-Source-Release-Date: 16 Dec 2026", b"X-Fixlet-Source-Release-Date: "
+    )
+    bes, issues = to_bes(raw)
+    assert tree(bes).find("Task/SourceReleaseDate") is None
+    assert issues == []
+
+
+def test_unmapped_headers_become_mimefields_in_order_keeping_case():
+    raw = MINIMAL.read_bytes().replace(
+        b"X-Fixlet-Type: Task",
+        b"x-fixlet-modification-time: Wed, 16 Dec 2026 12:00:00 +0000\r\n"
+        b"X-Custom-Thing: A Value\r\nX-Fixlet-Type: Task",
+    )
+    bes, _ = to_bes(raw)
+    fields = [
+        (m.findtext("Name"), m.findtext("Value"))
+        for m in tree(bes).findall("Task/MIMEField")
+    ]
+    assert fields == [
+        ("x-fixlet-modification-time", "Wed, 16 Dec 2026 12:00:00 +0000"),
+        ("X-Custom-Thing", "A Value"),
+    ]
+
+
+def test_default_action_first_then_actions_in_part_order():
+    bes, _ = to_bes("2")
+    actions = [
+        (a.tag, a.get("ID")) for a in tree(bes).find("Fixlet") if "Action" in a.tag
+    ]
+    assert actions == [("DefaultAction", "Action1"), ("Action", "Action2")]
+
+
+def test_action_link_text_is_exact():
+    bes, _ = to_bes("2")
+    action = tree(bes).find("Fixlet/Action")
+    assert [
+        action.findtext(f"Description/{n}") for n in ("PreLink", "Link", "PostLink")
+    ] == ["Click ", "here", " to remove the example file."]
+
+
+def test_action_script_and_mime_type():
+    bes, _ = to_bes("4")
+    script = tree(bes).find("Task/DefaultAction/ActionScript")
+    assert script.get("MIMEType") == "application/x-sh"
+    assert script.text == "#!/bin/sh\necho nothing"
+
+
+def test_action_script_keeps_blank_lines():
+    bes, _ = to_bes("1")
+    assert (
+        first(bes, "Task/DefaultAction/ActionScript")
+        == "\n// Nothing\n\ndos echo Nothing\n"
+    )
+
+
+def test_success_criteria_from_its_header():
+    bes, _ = to_bes("1")
+    criteria = tree(bes).find("Task/DefaultAction/SuccessCriteria")
+    assert criteria.get("Option") == "OriginalRelevance"
+
+
+def test_custom_success_criteria_keeps_its_relevance():
+    raw = MINIMAL.read_bytes().replace(
+        b'<SuccessCriteria Option="RunToCompletion"></SuccessCriteria>',
+        b'<SuccessCriteria Option="CustomRelevance">exists file "x"</SuccessCriteria>',
+    )
+    bes, _ = to_bes(raw)
+    criteria = tree(bes).find("Task/DefaultAction/SuccessCriteria")
+    assert (criteria.get("Option"), criteria.text) == (
+        "CustomRelevance",
+        'exists file "x"',
+    )
+
+
+def test_action_settings_from_its_header():
+    bes, _ = to_bes("2")
+    action = tree(bes).find("Fixlet/DefaultAction")
+    assert action.findtext("Settings/HasDayOfWeekConstraint") == "false"
+    assert action.find("Settings/PostActionBehavior").get("Behavior") == "Nothing"
+    assert action.findtext("SettingsLocks/PostActionBehavior/Behavior") == "true"
+    assert tree(bes).find("Fixlet/Action/Settings") is None
+
+
+def test_analysis_properties():
+    bes, _ = to_bes("3")
+    props = [
+        (p.get("Name"), p.get("ID"), p.get("EvaluationPeriod"), p.text)
+        for p in tree(bes).findall("Analysis/Property")
+    ]
+    assert props == [
+        ("Operating System Name", "1", "PT12H", "name of operating system"),
+        ("Client Version", "2", "PT6H", "version of client as string"),
+    ]
+
+
+def test_analysis_activation_link_is_not_an_action():
+    bes, _ = to_bes("3")
+    assert tree(bes).find("Analysis/DefaultAction") is None
+    assert tree(bes).find("Analysis/Action") is None
+
+
+@pytest.mark.parametrize(
+    "period, iso",
+    [
+        ("12:0:0", "PT12H"),
+        ("0:0:1", "PT1S"),
+        ("1:30:15", "PT1H30M15S"),
+        ("0:0:0", "PT0S"),
+        ("1 day", "P1D"),
+        ("2 days", "P2D"),
+    ],
+)
+def test_evaluation_periods_convert_to_iso(period, iso):
+    assert fxf.period_to_iso(period) == iso
+
+
+def test_client_task_converts_to_schema_valid_bes():
+    from pre_commit_bigfix import bes_common
+
+    bes, issues = to_bes((CLIENT / "Fixlet 101.fxf").read_bytes())
+    assert issues == []
+    assert first(bes, "Task/Description") == "<custom>"
+    assert bes_common.schema_errors(bes, "item.bes") in ([], None)
+
+
+def test_client_analysis_converts_with_its_property():
+    bes, issues = to_bes((CLIENT / "Fixlet 104.fxf").read_bytes())
+    assert issues == []
+    (prop,) = tree(bes).findall("Analysis/Property")
+    assert (prop.get("Name"), prop.get("EvaluationPeriod")) == ("Client Version", "P1D")
+
+
+def test_e1024_converted_item_fails_the_schema():
+    raw = MINIMAL.read_bytes().replace(
+        b"X-Fixlet-Category: ", b"X-Fixlet-Download-Size: lots\r\nX-Fixlet-Category: "
+    )
+    _bes, issues = to_bes(raw)
+    assert [i.code for i in issues] == ["E1024"]
+    assert issues[0].line == 10  # the item's first header
+    assert "DownloadSize" in issues[0].message
