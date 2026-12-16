@@ -600,3 +600,26 @@ def _check_action_headers(item, flavour, issues):
                     "which is no action part",
                 )
             )
+
+
+# --- FXF -> BES -------------------------------------------------------------------
+
+
+def fxf_to_bes(item, ancestors):
+    """Rebuild BES XML from one FXF item; return (bytes or None, issues)."""
+    raise NotImplementedError
+
+
+def period_to_iso(period):
+    """Turn an FXF evaluation period (`12:0:0`, `1 day`) into ISO 8601 (`PT12H`)."""
+    raise NotImplementedError
+
+
+def normalize_bes(bes):
+    """Reduce BES bytes to a comparable structure, known losses normalized away."""
+    raise NotImplementedError
+
+
+def diff_normalized(first, second):
+    """Return [(path, first_value, second_value)] where two BES documents differ."""
+    raise NotImplementedError
