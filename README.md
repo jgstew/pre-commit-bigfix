@@ -1033,7 +1033,7 @@ changes a file.
 
 | code | check |
 | --- | --- |
-| `E1000` | not an FXF file (no top-level multipart Content-Type) |
+| `E1000` | not an FXF file (no top-level multipart Content-Type, or parts nested too deep) |
 | `E1001` | a multipart boundary is missing, never used, or never closed |
 | `E1002` | a line in the content equals a boundary, which splits the part |
 | `E1003` | an item is missing Subject, X-Fixlet-ID or X-Fixlet-Type |
@@ -1041,7 +1041,7 @@ changes a file.
 | `E1005` | an X-Fixlet-ID used twice in one FXF |
 | `E1006` | X-Fixlet-Default-Action names no action part |
 | `E1007` | a cid: link with no action part, or an action part with no link |
-| `E1008` | a SuccessCriteria or ActionSettings header that is not valid XML or names no action part |
+| `E1008` | a SuccessCriteria or ActionSettings header that is not valid XML, has a DTD, or names no action part |
 | `E1009` | a byte undefined in windows-1252, the FXF character set |
 | `E1010` | a malformed header line, or a control character in a header |
 | `E1011` | an evaluation period in none of the forms the platform writes |
@@ -1072,10 +1072,11 @@ unexpected change is still `E1025`):
 - `layout`: the XML declaration, comments, CDATA or escaped text, whitespace between elements, and the root's schema-location attributes
 - `domain`: <Domain> is not carried by FXF
 - `empty-is-absent`: an empty element equals an absent one (X-Fixlet-Category is always written; an action with no link text gets an empty link)
-- `line-breaks`: a line break in Description, Relevance, SuccessCriteria or a field written as a header becomes one space (E1020 and W1022 report the cases that change meaning)
+- `line-breaks`: a line break in Description, Relevance, an action's SuccessCriteria or Settings text, or a field written as a header becomes one space (E1020 and W1022 report the cases that change meaning)
 - `header-whitespace`: a header field loses leading whitespace, relevance surrounding whitespace
 - `period-form`: an EvaluationPeriod compares as a duration (PT90M = PT1H30M)
 - `charset`: a character windows-1252 cannot hold compares as '?' (E1022 and W1020 report it)
+- `schema-default`: an ActionScript with no MIMEType compares as application/x-Fixlet-Windows-Shell, BES.xsd's default, which FXF writes out
 - `mimefield-header-name`: a MIMEField named like a field's FXF header compares as that field, if the item has none; one named like any other FXF header is left out (W1021 and E1020 report them)
 - `fxf-header-order`: the order of an item's headers
 - `fxf-structure`: boundaries, MIME-Version, and Content-Type parameters
