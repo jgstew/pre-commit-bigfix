@@ -45,8 +45,16 @@ These are the writer's choices where no sample showed the answer. Phase 0b
 
 - a line break in Description or Relevance becomes one space (the Description
   is known to be collapsed to one line; how is not);
-- `SuccessCriteria:` headers come before `ActionSettings:` headers, both
-  before the MIMEFields, in action order;
+- `ActionSettings:` headers come before `SuccessCriteria:` headers (every
+  BES Support and client FXF with both has them that way), both after
+  `X-Fixlet-SANS` and before the MIMEFields, in action order (BES Support
+  places MIMEFields inconsistently, so that part is a guess);
+- the site relevance and each item relevance are stripped of surrounding
+  whitespace (the private site's `site.xml` relevance is, item relevance
+  showed no case);
+- items come before sub-folders within a folder, items by ID, sub-folders
+  by name;
+- a character windows-1252 cannot hold is written as `?` (E1022, W1020);
 - an element that is present but empty (`<SourceSeverity></SourceSeverity>`)
   is written as an empty header; an absent one is not written (except
   `X-Fixlet-Category`);
