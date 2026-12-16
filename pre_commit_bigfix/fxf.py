@@ -604,22 +604,338 @@ def _check_action_headers(item, flavour, issues):
 
 # --- FXF -> BES -------------------------------------------------------------------
 
+# Item types fxf_to_bes rebuilds. A Baseline's components and a ComputerGroup's
+# membership are not carried in a form v1 maps back, so those give (None, []).
+CONVERTED_TYPES = frozenset({"Fixlet", "Task", "Analysis"})
+
+# FXF headers that become one BES element each, in BES.xsd order after
+# Relevance. Every other item header (bar those in STRUCTURAL_HEADERS) becomes
+# a MIMEField, keeping its name as written.
+HEADER_ELEMENTS = (
+    ("X-Fixlet-Category", "Category"),
+    ("X-Fixlet-Download-Size", "DownloadSize"),
+    ("X-Fixlet-Source", "Source"),
+    ("X-Fixlet-Source-ID", "SourceID"),
+    ("X-Fixlet-Source-Release-Date", "SourceReleaseDate"),
+    ("X-Fixlet-Source-Severity", "SourceSeverity"),
+    ("X-Fixlet-CVE", "CVENames"),
+    ("X-Fixlet-SANS", "SANSID"),
+)
+STRUCTURAL_HEADERS = frozenset(
+    {
+        "subject",
+        "x-relevant-when",
+        "x-fixlet-id",
+        "x-fixlet-type",
+        "x-fixlet-default-action",
+        "successcriteria",
+        "actionsettings",
+        "content-type",
+        "mime-version",
+    }
+    | {name.lower() for name, _ in HEADER_ELEMENTS}
+)
+# Elements a value that is empty in the FXF is left out for, because BES.xsd
+# types them (nonNegativeInteger, a date) and an empty one would not validate.
+OMIT_WHEN_EMPTY = frozenset({"DownloadSize", "SourceReleaseDate"})
+
+ANALYSIS_TEMPLATE = "application/x-bigfix-analysis-template"
+PROPERTY_TYPE = "application/x-bigfix-itclient-property"
+CDATA_ELEMENTS = frozenset({"Description", "Relevance", "ActionScript", "Property"})
+XSI = "http://www.w3.org/2001/XMLSchema-instance"
+
+MESSAGE_RE = re.compile(
+    r"<!--\s*StartBESFixletMessage\s*-->(.*?)<!--\s*EndBESFixletMessage\s*-->",
+    re.IGNORECASE | re.DOTALL,
+)
+BUTTON_AREA_RE = re.compile(r"<!--\s*StartFixletButtonArea\s*-->", re.IGNORECASE)
+LINK_GROUP_RE = re.compile(
+    r"(?:<!--\s*StartBESFixletPrelink\s*-->(?P<pre>.*?)"
+    r"<!--\s*EndBESFixletPrelink\s*-->\s*)?"
+    r"<a\s+href\s*=\s*[\"'](?P<href>[^\"']*)[\"']\s*>\s*"
+    r"(?:<!--\s*StartBESFixletLink\s*-->)?(?P<link>.*?)"
+    r"(?:<!--\s*EndBESFixletLink\s*-->)?\s*</a>[ \t]*"
+    r"(?:<!--\s*StartBESFixletPostlink\s*-->(?P<post>.*?)"
+    r"<!--\s*EndBESFixletPostlink\s*-->)?",
+    re.IGNORECASE | re.DOTALL,
+)
+HMS_RE = re.compile(r"^(\d+):(\d+):(\d+)$")
+DAYS_RE = re.compile(r"^(\d+) days?$")
+
+_BLANKLESS_PARSER = etree.XMLParser(
+    resolve_entities=False, no_network=True, remove_blank_text=True
+)
+
 
 def fxf_to_bes(item, ancestors):
-    """Rebuild BES XML from one FXF item; return (bytes or None, issues)."""
-    raise NotImplementedError
+    """Rebuild BES XML from one FXF item; return (bytes or None, issues).
+
+    `ancestors` are the digests above the item (from walk_items): relevance an
+    item repeats from them, as BES Support's FXFs do, is not its own and is
+    dropped. Baselines, ComputerGroups and items of no known type give
+    (None, []): check_fxf reports what is wrong with the latter. Problems
+    check_fxf already reports (a bad date, SuccessCriteria XML that does not
+    parse) leave the element out rather than being reported twice. The one
+    finding is E1024: the rebuilt BES fails BES.xsd.
+    """
+    kind = item.header("X-Fixlet-Type")
+    if kind not in CONVERTED_TYPES:
+        return None, []
+    try:
+        root = _build_bes(item, ancestors, kind)
+    except ValueError as error:  # lxml refuses control characters in text
+        return None, [
+            FxfIssue(item.line, "E1024", f"item cannot be written as BES XML: {error}")
+        ]
+    etree.indent(root, space="\t")
+    bes = (
+        b'<?xml version="1.0" encoding="UTF-8"?>\n'
+        + etree.tostring(root, encoding="UTF-8", xml_declaration=False)
+        + b"\n"
+    )
+    return bes, _schema_issues(bes, item)
+
+
+def _schema_issues(bes, item):
+    from pre_commit_bigfix import bes_common  # pylint: disable=import-outside-toplevel
+
+    errors = bes_common.schema_errors(bes, "item.bes")
+    if not errors:
+        return []
+    more = f" (and {len(errors) - 1} more)" if len(errors) > 1 else ""
+    return [
+        FxfIssue(
+            item.line,
+            "E1024",
+            f"item converted to BES fails BES.xsd: {errors[0]}{more}",
+        )
+    ]
+
+
+def _build_bes(item, ancestors, kind):
+    root = etree.Element("BES", nsmap={"xsi": XSI})
+    root.set(f"{{{XSI}}}noNamespaceSchemaLocation", "BES.xsd")
+    content = etree.SubElement(root, kind)
+    _text(content, "Title", item.header("Subject", ""))
+    html = next((p.body for p in item.parts if p.content_type == "text/html"), "")
+    description, links = _split_html(html)
+    _text(content, "Description", description)
+    for relevance in _own_relevance(item, ancestors):
+        _text(content, "Relevance", relevance)
+    for header, element in HEADER_ELEMENTS:
+        value = item.header(header)
+        if value is None or (value == "" and element in OMIT_WHEN_EMPTY):
+            continue
+        if element == "SourceReleaseDate":
+            value = _iso_date(value)
+            if value is None:
+                continue
+        _text(content, element, value)
+    for header in item.headers:
+        if header.name.lower() not in STRUCTURAL_HEADERS:
+            field_element = etree.SubElement(content, "MIMEField")
+            _text(field_element, "Name", header.name)
+            _text(field_element, "Value", header.value)
+    if kind == "Analysis":
+        _add_properties(content, item)
+    else:
+        _add_actions(content, item, links)
+    return root
+
+
+def _text(parent, tag, value):
+    element = etree.SubElement(parent, tag)
+    if value:
+        element.text = (
+            etree.CDATA(value)
+            if tag in CDATA_ELEMENTS and "]]>" not in value
+            else value
+        )
+    return element
+
+
+def _split_html(html):
+    """Split an item's text/html body into its Description and its action links."""
+    message = MESSAGE_RE.search(html)
+    if message:
+        description = message.group(1)
+        rest = html[: message.start()] + html[message.end() :]
+    else:
+        area = BUTTON_AREA_RE.search(html)
+        description = (html[: area.start()] if area else html).rstrip("\n")
+        rest = html[area.start() :] if area else ""
+    links = {}
+    for match in LINK_GROUP_RE.finditer(rest):
+        href = match.group("href")
+        if href.lower().startswith("cid:"):
+            links.setdefault(
+                href[4:],
+                tuple(match.group(name) or "" for name in ("pre", "link", "post")),
+            )
+    return description, links
+
+
+def _own_relevance(item, ancestors):
+    """The item's relevance, less a prefix that repeats its ancestors' relevance."""
+    relevance = item.header_all("X-Relevant-When")
+    inherited = [
+        value for digest in ancestors for value in digest.header_all("X-Relevant-When")
+    ]
+    if (
+        inherited
+        and len(relevance) > len(inherited)
+        and relevance[: len(inherited)] == inherited
+    ):
+        return relevance[len(inherited) :]
+    return relevance
+
+
+def _iso_date(value):
+    for form in RELEASE_DATE_FORMATS:
+        try:
+            # Naive on purpose: a release date is a calendar date, not an instant.
+            day = datetime.datetime.strptime(value.strip(), form)  # noqa: DTZ007
+        except ValueError:
+            continue
+        return day.strftime("%Y-%m-%d")
+    return None
 
 
 def period_to_iso(period):
-    """Turn an FXF evaluation period (`12:0:0`, `1 day`) into ISO 8601 (`PT12H`)."""
-    raise NotImplementedError
+    """Turn an FXF evaluation period (`12:0:0`, `1 day`) into ISO 8601 (`PT12H`).
+
+    Returns None for an empty or unrecognized period (check_fxf reports the
+    latter as E1011).
+    """
+    period = period.strip()
+    days = DAYS_RE.match(period)
+    if days:
+        return f"P{int(days.group(1))}D"
+    hms = HMS_RE.match(period)
+    if not hms:
+        return None
+    parts = [
+        f"{int(number)}{unit}"
+        for number, unit in zip(hms.groups(), "HMS")
+        if int(number)
+    ]
+    return "PT" + ("".join(parts) or "0S")
+
+
+def _add_properties(content, item):
+    for part in item.parts:
+        if part.content_type != ANALYSIS_TEMPLATE or part.inner is None:
+            continue
+        for prop in part.inner.parts:
+            if prop.content_type != PROPERTY_TYPE:
+                continue
+            element = _text(content, "Property", prop.body)
+            element.set("Name", prop.header("Subject", ""))
+            element.set("ID", prop.header("X-Property-ID", ""))
+            period = period_to_iso(prop.header("X-Relevance-Evaluation-Period", ""))
+            if period:
+                element.set("EvaluationPeriod", period)
+
+
+def _add_actions(content, item, links):
+    parts = {
+        content_id: part
+        for content_id, part in _action_parts(item).items()
+        if part.content_type not in (ANALYSIS_TEMPLATE, "text/html")
+    }
+    default = item.header("X-Fixlet-Default-Action")
+    order = sorted(parts, key=lambda content_id: content_id != default)
+    extras = _action_xml(item)
+    for content_id in order:
+        part = parts[content_id]
+        tag = "DefaultAction" if content_id == default else "Action"
+        action = etree.SubElement(content, tag, ID=content_id)
+        if content_id in links:
+            description = etree.SubElement(action, "Description")
+            for name, value in zip(("PreLink", "Link", "PostLink"), links[content_id]):
+                _text(description, name, value)
+        script = _text(action, "ActionScript", part.body)
+        mime_type = (part.header("Content-Type") or "").split(";", 1)[0].strip()
+        script.set("MIMEType", mime_type)
+        for child in extras.get(content_id, []):
+            action.append(child)
+
+
+def _action_xml(item):
+    """Map ContentID to the elements its SuccessCriteria/ActionSettings headers
+    hold.
+    """
+    found = {}
+    for header in ("SuccessCriteria", "ActionSettings"):
+        for value in item.header_all(header):
+            try:
+                holder = etree.fromstring(value.encode("utf-8"), _BLANKLESS_PARSER)
+            except etree.XMLSyntaxError:
+                continue  # check_fxf reports it (E1008)
+            for child in holder:
+                child.tail = None
+                found.setdefault(holder.get("ContentID"), []).append(child)
+    return found
+
+
+# --- Comparing BES ----------------------------------------------------------------
+
+# Elements whose text the FXF writer puts on one line: each newline becomes a
+# space. Comparing them with newlines turned into spaces hides only that.
+FLATTENED_ELEMENTS = frozenset({"Description", "Relevance"})
+# Elements the FXF format does not carry at all.
+DROPPED_ELEMENTS = frozenset({"Domain"})
 
 
 def normalize_bes(bes):
-    """Reduce BES bytes to a comparable structure, known losses normalized away."""
-    raise NotImplementedError
+    """Reduce BES bytes to {path: value}, known losses normalized away.
+
+    A path names an element by tag and position among same-tag siblings
+    (`Fixlet[1]/Relevance[2]`), plus `/@Name` for an attribute. Only leaf text
+    and attributes are kept: whitespace between elements is layout. An empty
+    element counts as absent (the writer emits `X-Fixlet-Category:` with no
+    value whether or not the BES had a Category). The root's own attributes
+    (the schema location) and DROPPED_ELEMENTS are left out.
+    """
+    root = etree.fromstring(bes, _XML_PARSER)
+    found = {}
+    for child in _elements(root):
+        _flatten(child, "", found)
+    return found
+
+
+def _elements(parent):
+    return [child for child in parent if isinstance(child.tag, str)]
+
+
+def _flatten(element, prefix, found):
+    if element.tag in DROPPED_ELEMENTS:
+        return
+    siblings = [e for e in _elements(element.getparent()) if e.tag == element.tag]
+    path = f"{prefix}{element.tag}[{siblings.index(element) + 1}]"
+    for name, value in element.attrib.items():
+        found[f"{path}/@{name}"] = value
+    children = _elements(element)
+    if children:
+        for child in children:
+            _flatten(child, path + "/", found)
+        return
+    text = element.text or ""
+    if element.tag in FLATTENED_ELEMENTS:
+        text = text.replace("\r\n", " ").replace("\n", " ")
+    if text:
+        found[path] = text
 
 
 def diff_normalized(first, second):
-    """Return [(path, first_value, second_value)] where two BES documents differ."""
-    raise NotImplementedError
+    """Return [(path, first_value, second_value)] where two BES documents differ.
+
+    A value is None where that document has nothing at the path.
+    """
+    one, two = normalize_bes(first), normalize_bes(second)
+    paths = list(one) + [path for path in two if path not in one]
+    return [
+        (path, one.get(path), two.get(path))
+        for path in paths
+        if one.get(path) != two.get(path)
+    ]
