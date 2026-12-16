@@ -636,6 +636,12 @@ STRUCTURAL_HEADERS = frozenset(
     }
     | {name.lower() for name, _ in HEADER_ELEMENTS}
 )
+# FXF header (lowercased) -> the BES element it carries.
+FIELD_HEADERS = {header.lower(): element for header, element in HEADER_ELEMENTS}
+# Headers FXF uses for the item itself: a MIMEField of one of these names
+# cannot be written (E1020).
+ITEM_HEADERS = STRUCTURAL_HEADERS - set(FIELD_HEADERS)
+
 # Elements a value that is empty in the FXF is left out for, because BES.xsd
 # types them (nonNegativeInteger, a date) and an empty one would not validate.
 OMIT_WHEN_EMPTY = frozenset({"DownloadSize", "SourceReleaseDate"})
@@ -724,7 +730,10 @@ def _build_bes(item, ancestors, kind):
     for relevance in _own_relevance(item, ancestors):
         _text(content, "Relevance", relevance)
     for header, element in HEADER_ELEMENTS:
-        value = item.header(header)
+        # The first value that is not empty: an empty header is an absent
+        # field, and a MIMEField named like the header (W1021) comes after it.
+        values = item.header_all(header)
+        value = next((v for v in values if v != ""), values[0] if values else None)
         if value is None or (value == "" and element in OMIT_WHEN_EMPTY):
             continue
         if element == "SourceReleaseDate":
@@ -1080,6 +1089,15 @@ def _item_lines(bes, path):
             )
         ]
     issues = _writer_issues(content)
+    for extra in _elements(root)[1:]:
+        issues.append(
+            FxfIssue(
+                extra.sourceline,
+                "E1020",
+                f"a second object, <{extra.tag}>, is in this file: a repository "
+                "site file is one item, so only the first object is written",
+            )
+        )
     prefix = ID_PREFIX_RE.match(path.name)
     fixlet_id = prefix.group(1) if prefix else PLACEHOLDER_ID
     actions = [e for e in content if e.tag in ("DefaultAction", "Action")]
@@ -1116,6 +1134,7 @@ def _item_lines(bes, path):
     headers += [
         (m.findtext("Name"), m.findtext("Value") or "")
         for m in content.findall("MIMEField")
+        if (m.findtext("Name") or "").lower() not in ITEM_HEADERS
     ]
     boundary = f"F{fixlet_id}"
     headers += [
@@ -1229,8 +1248,34 @@ def _attr(value):
 
 
 def _writer_issues(content):
-    """E1020, E1022, W1020 and W1022: what writing `content` as FXF loses."""
+    """E1020-E1022, W1020-W1022: what writing `content` as FXF loses."""
     issues = []
+    for mime in content.findall("MIMEField"):
+        name = mime.findtext("Name") or ""
+        if name.lower() in ITEM_HEADERS:
+            issues.append(
+                FxfIssue(
+                    mime.sourceline,
+                    "E1020",
+                    f"MIMEField {name} has the name of a header FXF uses for the "
+                    "item itself, so it cannot be written (it is left out)",
+                )
+            )
+        elif name.lower() in FIELD_HEADERS:
+            element = FIELD_HEADERS[name.lower()]
+            also = (
+                " (which this item also has)"
+                if content.find(element) is not None
+                else ""
+            )
+            issues.append(
+                FxfIssue(
+                    mime.sourceline,
+                    "W1021",
+                    f"MIMEField {name} has the name of the FXF header for "
+                    f"{element}{also}: gathered, it is read as the item's {element}",
+                )
+            )
     for element in content.iter():
         if not isinstance(element.tag, str):
             continue
@@ -1324,6 +1369,9 @@ KNOWN_LOSSY = {
     "period-form": "an EvaluationPeriod compares as a duration (PT90M = PT1H30M)",
     "charset": "a character windows-1252 cannot hold compares as '?' (E1022 and "
     "W1020 report it)",
+    "mimefield-header-name": "a MIMEField named like a field's FXF header "
+    "compares as that field, if the item has none; one named like any other "
+    "FXF header is left out (W1021 and E1020 report them)",
     # FXF -> BES -> FXF
     "fxf-header-order": "the order of an item's headers",
     "fxf-structure": "boundaries, MIME-Version, and Content-Type parameters",
@@ -1335,6 +1383,9 @@ KNOWN_LOSSY = {
     "not markup; the generated Analysis activation link is not compared",
     "fxf-action-xml-layout": "SuccessCriteria and ActionSettings headers compare "
     "as XML, not text",
+    "fxf-url-action": "a default action that only opens a URL (no action part) "
+    "is not carried: how BES holds one is not known",
+    "fxf-repeated-header": "a header repeated with the same value compares once",
 }
 
 # Elements whose text the FXF writer puts on one line ("line-breaks").
@@ -1355,8 +1406,29 @@ def normalize_bes(bes):
     root = etree.fromstring(bes, _XML_PARSER)
     found = {}
     for child in _elements(root):
+        _fold_header_mimefields(child)
         _flatten(child, "", found)
     return found
+
+
+def _fold_header_mimefields(content):
+    """Apply "mimefield-header-name": fold MIMEFields named like FXF headers.
+
+    One named like a field's header becomes that field when the field is
+    absent or empty, as the FXF reads back; otherwise, and for one named like
+    a header of the item itself, it is dropped (W1021, E1020 report them).
+    """
+    for mime in content.findall("MIMEField"):
+        name = (mime.findtext("Name") or "").lower()
+        if name not in STRUCTURAL_HEADERS:
+            continue
+        element = FIELD_HEADERS.get(name)
+        if element is not None and not (content.findtext(element) or ""):
+            target = content.find(element)
+            if target is None:
+                target = etree.SubElement(content, element)
+            target.text = mime.findtext("Value")
+        content.remove(mime)
 
 
 def _elements(parent):
@@ -1455,6 +1527,10 @@ def _canonical_item(item, ancestors):
     for index, relevance in enumerate(_own_relevance(item, ancestors), 1):
         found[f"relevance {index}"] = relevance.strip()
     seen = {}
+    values = {}
+    part_ids = {part.header("Content-id") for part in item.parts}
+    html_part = next((p for p in item.parts if p.content_type == "text/html"), None)
+    url_link = html_part is not None and URL_LINK_RE.search(html_part.body)
     for header in item.headers:
         name = header.name.lower()
         if name in UNCOMPARED_HEADERS or header.value == "":
@@ -1468,6 +1544,11 @@ def _canonical_item(item, ancestors):
             if name == "x-fixlet-source-release-date":
                 value = _iso_date(value) or value
             key = f"header {CANONICAL_HEADER_NAMES.get(name, header.name)}"
+        if name == "x-fixlet-default-action" and value not in part_ids and url_link:
+            continue  # "fxf-url-action"
+        if value in values.setdefault(key, []):
+            continue  # "fxf-repeated-header"
+        values[key].append(value)
         seen[key] = seen.get(key, 0) + 1
         found[key if seen[key] == 1 else f"{key} [{seen[key]}]"] = value
     html = next((p for p in item.parts if p.content_type == "text/html"), None)
@@ -1539,7 +1620,12 @@ def check_bes_round_trip(bes, path):
     for item, ancestors in list(parse_fxf(raw).walk_items())[:1]:
         back, found = fxf_to_bes(item, ancestors)
         issues += [FxfIssue(content_line, issue.code, issue.message) for issue in found]
-        for changed, before, after in diff_normalized(bes, back) if back else ():
+        first = f"{_elements(root)[0].tag}[1]"
+        changes = diff_normalized(bes, back) if back else []
+        # Only the first object is written; E1020 reports any other.
+        for changed, before, after in changes:
+            if changed.split("/")[0] != first:
+                continue
             issues.append(
                 FxfIssue(
                     _element_line(root, changed) or content_line,
@@ -1582,7 +1668,7 @@ def check_fxf_round_trip(raw):
         for changed, before, after in diff_fxf_items(item, ancestors, *again[0]):
             line = None
             if changed.startswith("header "):
-                line = item.header_line(changed[7:].split(" [")[0])
+                line = _header_line(item, changed[7:])
             issues.append(
                 FxfIssue(
                     line or item.line,
@@ -1592,6 +1678,18 @@ def check_fxf_round_trip(raw):
                 )
             )
     return sorted(issues, key=lambda issue: issue.line)
+
+
+def _header_line(item, label):
+    """The line of the header a diff_fxf_items label (`Name [2]`) names."""
+    name, _, nth = label.partition(" [")
+    lines = [
+        h.line
+        for h in item.headers
+        if CANONICAL_HEADER_NAMES.get(h.name.lower(), h.name) == name and h.value
+    ]
+    index = int(nth.rstrip("]")) - 1 if nth else 0
+    return lines[index] if index < len(lines) else None
 
 
 def _element_line(root, path):
