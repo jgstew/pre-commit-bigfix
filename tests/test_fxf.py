@@ -606,3 +606,30 @@ def test_validate_fxf_is_sorted_by_line():
     )
     lines = [i.line for i in fxf.validate_fxf(raw)]
     assert lines == sorted(lines) and len(lines) >= 2
+
+
+def test_e1006_accepts_a_url_default_action():
+    """A URL action has no part: its link is a plain https:// href, by ID only.
+
+    Found by the local corpus run: vendor Tasks name `X-Fixlet-Default-Action:
+    Link1` and carry only the text/html part, whose button area links to an
+    https:// URL. The platform writes and gathers these.
+    """
+    raw = (
+        MINIMAL.read_bytes()
+        .replace(b"X-Fixlet-Default-Action: Action1", b"X-Fixlet-Default-Action: Link1")
+        .replace(b'href="cid:Action1"', b'href="https://example.com/readme.html"')
+        .replace(b"Content-id: Action1\r\n", b"")
+    )
+    raw = (
+        raw[: raw.index(b"--F7\r\nContent-Type: application")]
+        + b"--F7--\r\n--D1D--\r\n"
+    )
+    assert codes_of(raw) == []
+
+
+def test_e1006_still_fires_when_there_is_no_url_link_either():
+    raw = MINIMAL.read_bytes().replace(
+        b"X-Fixlet-Default-Action: Action1", b"X-Fixlet-Default-Action: Link1"
+    )
+    assert "E1006" in codes_of(raw)
