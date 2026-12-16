@@ -134,6 +134,11 @@ HOOKS = (
         None,
         read_only=("--check",),
     ),
+    Hook(
+        "bes-gather-check",
+        "bes_gather_check",
+        r"\.(bes|fxf)$",
+    ),
 )
 
 # any file some hook checks; anything else is not worth listing

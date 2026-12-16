@@ -488,3 +488,20 @@
   language: python
   pass_filenames: false
   always_run: true
+- id: bes-gather-check
+  name: Validate BigFix FXF files and round-trip FXF and BES content
+  description: >
+    Validates BigFix FXF files (the MIME multipart/digest format a root server
+    publishes site content in and clients store gathered sites in) and
+    round-trips content: .bes -> FXF -> .bes and .fxf -> BES -> .fxf, with
+    the converted BES checked against BES.xsd. Losses that are expected and
+    known are normalized away before comparing; anything else that changes
+    is reported. Aims to be stricter than the REST import, the Console
+    import, and repository-site gathering. Never changes files. A file opts
+    out with `pre-commit-skip: bes-gather-check`. E-codes fail the hook;
+    pass --strict to also fail on warnings.
+  entry: bes-gather-check
+  language: python
+  pass_filenames: True
+  types: [text]
+  files: \.(bes|fxf)$
