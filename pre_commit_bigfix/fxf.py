@@ -24,8 +24,11 @@ Header names are matched ignoring case, because the platform itself writes
 both `Content-Type` and `content-type`.
 """
 
+import datetime
 import re
 from dataclasses import dataclass, field
+
+from lxml import etree
 
 # Bytes windows-1252 leaves undefined; Python's codec raises on them.
 CP1252_UNDEFINED = frozenset(b"\x81\x8d\x8f\x90\x9d")
@@ -143,6 +146,7 @@ class FxfDocument:
     issues: list
     line_endings: dict
     boundaries: set
+    first_lf_line: int = 0
 
     def walk_items(self):
         """Yield (item, ancestors) for every item, ancestors the digests above it."""
@@ -165,6 +169,7 @@ class _Lines:
     def __init__(self, raw, issues):
         self.text = []
         self.endings = {"crlf": 0, "lf": 0}
+        self.first_lf = 0  # line number of the first line ending in a bare LF
         start = 0
         number = 0
         length = len(raw)
@@ -179,6 +184,7 @@ class _Lines:
                     self.endings["crlf"] += 1
                 else:
                     self.endings["lf"] += 1
+                    self.first_lf = self.first_lf or number + 1
             number += 1
             if CP1252_UNDEFINED.intersection(chunk):
                 issues.append(
@@ -219,7 +225,7 @@ def parse_fxf(raw):
     else:
         flavour = "site"
     issues.sort(key=lambda issue: issue.line)
-    return FxfDocument(root, flavour, issues, lines.endings, boundaries)
+    return FxfDocument(root, flavour, issues, lines.endings, boundaries, lines.first_lf)
 
 
 def _parse_entity(lines, start, end, parent_type, issues, boundaries):
@@ -313,14 +319,277 @@ def _parse_multipart(part, lines, start, end, issues, boundaries):
     ]
 
 
-STRUCTURE_CODES = {}
+# --- structure checks ----------------------------------------------------------
 
+STRUCTURE_CODES = {
+    "E1000": "not an FXF file (no top-level multipart Content-Type)",
+    "E1001": "a multipart boundary is missing, never used, or never closed",
+    "E1002": "a line in the content equals a boundary, which splits the part",
+    "E1003": "an item is missing Subject, X-Fixlet-ID or X-Fixlet-Type",
+    "E1004": "an unknown X-Fixlet-Type",
+    "E1005": "an X-Fixlet-ID used twice in one FXF",
+    "E1006": "X-Fixlet-Default-Action names no action part",
+    "E1007": "a cid: link with no action part, or an action part with no link",
+    "E1008": "a SuccessCriteria or ActionSettings header that is not valid XML "
+    "or names no action part",
+    "E1009": "a byte undefined in windows-1252, the FXF character set",
+    "E1010": "a malformed header line, or a control character in a header",
+    "E1011": "an evaluation period in none of the forms the platform writes",
+    "E1012": "an empty X-Relevant-When",
+    "E1013": "an x-bes-textfields-hash not in `sha256,<64 hex>` form",
+    "E1014": "a release date in none of the forms the platform writes",
+    "E1015": "a Subject (Title) that is empty or longer than 255 characters",
+    "E1016": "an X-Fixlet-ID that is not a whole number from 1 to 2147483647",
+    "W1000": "bare LF line endings (every FXF the platform writes uses CRLF)",
+}
 
-def check_fxf(document):
-    """Check a parsed FxfDocument beyond what parsing finds; return issues."""
-    raise NotImplementedError
+# The object types the platform writes in FXF (seen in a local corpus of
+# BES Support and client __BESData files).
+FIXLET_TYPES = frozenset({"Fixlet", "Task", "Analysis", "Baseline", "ComputerGroup"})
+# `H:M:S` (hours unbounded), `N day(s)` (client files), or empty: all occur in
+# real platform output.
+PERIOD_RE = re.compile(r"^(?:\d+:[0-5]?\d:[0-5]?\d|\d+ days?)?$")
+TEXTFIELDS_HASH_RE = re.compile(r"^sha256,[0-9A-Fa-f]{64}$")
+# Release-date forms in real platform output: `16 Dec 2026` (site files),
+# `12/16/2026` (client files), `2026-12-16` (rare, passed through), or empty.
+RELEASE_DATE_FORMATS = ("%d %b %Y", "%m/%d/%Y", "%Y-%m-%d")
+RELEASE_DATE_RE = re.compile(
+    r"^(?:\d{1,2} [A-Za-z]{3} \d{4}|\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2})$"
+)
+CID_LINK_RE = re.compile(r"""href\s*=\s*["']cid:([^"']+)["']""", re.IGNORECASE)
+CONTROL_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
+MAX_ID = 2147483647
+MAX_TITLE = 255  # BES.xsd ObjectName and the database's Name varchar(255)
+
+_XML_PARSER = etree.XMLParser(resolve_entities=False, no_network=True)
 
 
 def validate_fxf(raw):
     """Parse and check FXF bytes; return every issue, sorted by line."""
-    raise NotImplementedError
+    document = parse_fxf(raw)
+    issues = document.issues + check_fxf(document)
+    return sorted(issues, key=lambda issue: issue.line)
+
+
+def check_fxf(document):
+    """Check a parsed FxfDocument beyond what parsing finds; return issues."""
+    if document.flavour == "signed":
+        return []
+    issues = []
+    if document.first_lf_line:
+        issues.append(
+            FxfIssue(
+                document.first_lf_line,
+                "W1000",
+                "bare LF line ending; every FXF the platform writes uses CRLF",
+            )
+        )
+    if not document.root.content_type.startswith("multipart/"):
+        return issues  # E1000 already
+    _check_parts(document.root, issues)
+    textfields = document.root.header("x-bes-textfields-hash")
+    if textfields is not None and not TEXTFIELDS_HASH_RE.match(textfields):
+        issues.append(
+            FxfIssue(
+                document.root.header_line("x-bes-textfields-hash"),
+                "E1013",
+                f"x-bes-textfields-hash {textfields!r} is not `sha256,<64 hex>`",
+            )
+        )
+    first_use = {}
+    for item, _ancestors in document.walk_items():
+        _check_item(item, document.flavour, first_use, issues)
+    return issues
+
+
+def _check_parts(part, issues):
+    """Header-level checks on every part, and E1002 on related parts."""
+    for header in part.headers:
+        name = header.name.lower()
+        if CONTROL_RE.search(header.value):
+            issues.append(
+                FxfIssue(
+                    header.line,
+                    "E1010",
+                    f"control character in the {header.name} header",
+                )
+            )
+        if name in (
+            "x-relevance-evaluation-period",
+            "x-relevance-child-evaluation-period",
+        ) and not PERIOD_RE.match(header.value):
+            issues.append(
+                FxfIssue(
+                    header.line,
+                    "E1011",
+                    f"{header.name} {header.value!r} is not H:M:S or `N days`",
+                )
+            )
+        if name == "x-relevant-when" and not header.value.strip():
+            issues.append(FxfIssue(header.line, "E1012", "empty X-Relevant-When"))
+    for child in part.children:
+        if part.content_type == "multipart/related" and child.content_type == "":
+            issues.append(
+                FxfIssue(
+                    child.line,
+                    "E1002",
+                    f"a part with no Content-Type: a line in the content above "
+                    f"equals the boundary `--{part.boundary}`, which splits the "
+                    f"part there",
+                )
+            )
+        _check_parts(child, issues)
+    if part.inner is not None:
+        _check_parts(part.inner, issues)
+
+
+def _check_item(item, flavour, first_use, issues):
+    for name in ("Subject", "X-Fixlet-ID", "X-Fixlet-Type"):
+        if item.header(name) is None:
+            issues.append(FxfIssue(item.line, "E1003", f"item has no {name} header"))
+    subject = item.header("Subject")
+    if subject is not None and not (0 < len(subject.strip()) <= MAX_TITLE):
+        issues.append(
+            FxfIssue(
+                item.header_line("Subject"),
+                "E1015",
+                f"Subject is {'empty' if not subject.strip() else f'{len(subject)} characters'}"
+                f"; a Title must be 1 to {MAX_TITLE} characters",
+            )
+        )
+    fixlet_type = item.header("X-Fixlet-Type")
+    if fixlet_type is not None and fixlet_type not in FIXLET_TYPES:
+        issues.append(
+            FxfIssue(
+                item.header_line("X-Fixlet-Type"),
+                "E1004",
+                f"unknown X-Fixlet-Type {fixlet_type!r}; expected one of "
+                + ", ".join(sorted(FIXLET_TYPES)),
+            )
+        )
+    _check_id(item, first_use, issues)
+    _check_release_date(item, issues)
+    if flavour == "site":
+        _check_actions(item, issues)
+    _check_action_headers(item, flavour, issues)
+
+
+def _check_id(item, first_use, issues):
+    value = item.header("X-Fixlet-ID")
+    if value is None:
+        return
+    line = item.header_line("X-Fixlet-ID")
+    if not value.isascii() or not value.isdigit() or not 0 < int(value) <= MAX_ID:
+        issues.append(
+            FxfIssue(
+                line,
+                "E1016",
+                f"X-Fixlet-ID {value!r} is not a whole number from 1 to {MAX_ID}; "
+                "the root does not gather such an item",
+            )
+        )
+        return
+    number = int(value)
+    if number in first_use:
+        issues.append(
+            FxfIssue(
+                line,
+                "E1005",
+                f"X-Fixlet-ID {number} is also used at line {first_use[number]}",
+            )
+        )
+    else:
+        first_use[number] = line
+
+
+def _check_release_date(item, issues):
+    value = item.header("X-Fixlet-Source-Release-Date")
+    if not value:
+        return
+    if RELEASE_DATE_RE.match(value):
+        for form in RELEASE_DATE_FORMATS:
+            try:
+                # only checks the calendar date exists; no time zone involved
+                datetime.datetime.strptime(value, form)  # noqa: DTZ007
+                return
+            except ValueError:
+                continue
+    issues.append(
+        FxfIssue(
+            item.header_line("X-Fixlet-Source-Release-Date"),
+            "E1014",
+            f"release date {value!r} is not a real date in `16 Dec 2026`, "
+            "`12/16/2026` or `2026-12-16` form",
+        )
+    )
+
+
+def _action_parts(item):
+    return {
+        part.header("Content-id"): part
+        for part in item.parts
+        if part.header("Content-id") is not None
+    }
+
+
+def _check_actions(item, issues):
+    """E1006/E1007: links, action parts and the default action agree (site only)."""
+    actions = _action_parts(item)
+    html = next((p for p in item.parts if p.content_type == "text/html"), None)
+    linked = {}
+    if html is not None:
+        for offset, line in enumerate(html.body.split("\n")):
+            for target in CID_LINK_RE.findall(line):
+                linked.setdefault(target, html.body_line + offset)
+    for target, line in linked.items():
+        if target not in actions:
+            issues.append(
+                FxfIssue(line, "E1007", f"link to cid:{target} has no action part")
+            )
+    for content_id, part in actions.items():
+        if content_id not in linked:
+            issues.append(
+                FxfIssue(
+                    part.header_line("Content-id"),
+                    "E1007",
+                    f"action part {content_id} has no cid: link in the Description",
+                )
+            )
+    default = item.header("X-Fixlet-Default-Action")
+    if default is not None and default not in actions:
+        issues.append(
+            FxfIssue(
+                item.header_line("X-Fixlet-Default-Action"),
+                "E1006",
+                f"X-Fixlet-Default-Action {default!r} names no action part",
+            )
+        )
+
+
+def _check_action_headers(item, flavour, issues):
+    """E1008: SuccessCriteria/ActionSettings headers hold XML for a real action."""
+    actions = _action_parts(item)
+    for header in item.headers:
+        if header.name.lower() not in ("successcriteria", "actionsettings"):
+            continue
+        try:
+            element = etree.fromstring(header.value.encode("utf-8"), _XML_PARSER)
+        except etree.XMLSyntaxError as error:
+            issues.append(
+                FxfIssue(
+                    header.line,
+                    "E1008",
+                    f"{header.name} header is not well-formed XML: {error}",
+                )
+            )
+            continue
+        content_id = element.get("ContentID")
+        if flavour == "site" and content_id not in actions:
+            issues.append(
+                FxfIssue(
+                    header.line,
+                    "E1008",
+                    f"{header.name} header names ContentID {content_id!r}, "
+                    "which is no action part",
+                )
+            )
