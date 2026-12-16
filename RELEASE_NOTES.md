@@ -1,5 +1,25 @@
 # Release Notes
 
+## v2.6.0
+
+### Added
+
+- `bes-gather-check`, a new hook that checks content the way a root server
+  publishes it to clients, as FXF (the MIME `multipart/digest` site format),
+  aiming to be stricter than BES.xsd, the REST API and the Console import.
+  For `.fxf` files it checks the MIME structure (`E1000`-`E1016`, `W1000`)
+  and round-trips each site item through BES and back (`E1024`, `E1025`);
+  client FXF from `__BESData` is checked but not round-tripped. For `.bes`
+  files it writes the item as FXF, checks it, converts it back and compares,
+  reporting what FXF cannot hold: line breaks in header fields, MIMEFields
+  named like FXF headers, a second object in a file (`E1020`, `W1021`),
+  `GroupRelevance` (`E1021`), characters outside windows-1252 (`E1022`,
+  `W1020`) and line breaks inside relevance strings (`W1022`). Expected,
+  known losses are allowlisted and documented; any other change is `E1025`.
+  Baselines and ComputerGroups are not converted yet. (#69)
+- `pre_commit_bigfix.fxf`, the FXF parser and BES/FXF converters the hook
+  uses, as plain functions that return findings and never print.
+
 ## v2.5.1
 
 ### Fixed

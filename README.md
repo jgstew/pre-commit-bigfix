@@ -22,6 +22,7 @@ repos:
       - id: bes-relevance-convert-group
       - id: bes-content-score-risk
       - id: bes-signature-lint
+      - id: bes-gather-check
       # only in a Git External Custom Site (repository site) repo:
       - id: bes-siterepo-validate-layout
 ```
@@ -1007,6 +1008,91 @@ A repo with several sites:
       - id: bes-siterepo-validate-layout
         args: [--site-root, "Sites/Site A", --site-root, "Sites/Site B"]
 ```
+
+### bes-gather-check
+
+Checks content the way a root server publishes it to clients. A repository
+site's `.bes` files are compiled into FXF, the MIME `multipart/digest` format a
+root publishes site content in and clients keep gathered sites in, and that
+step can lose or change content that BES.xsd, the REST API and the Console
+import all accept. This hook aims to be stricter than all three. It never
+changes a file.
+
+- **`.fxf` files** (a site's published FXF, or a client's
+  `__BESData/<site>/*.fxf`): the MIME structure is checked (`E1000`-`E1016`,
+  `W1000`). For a site FXF with no structure error, each Fixlet, Task and
+  Analysis is then converted to BES, validated against BES.xsd (`E1024`),
+  written back as FXF and compared with the original (`E1025`). A client FXF
+  (Description replaced by `<custom>`, no action parts) is checked but not
+  round-tripped; action-site files (`multipart/signed`) are skipped.
+- **`.bes` files**: the item is written as the FXF a root would publish (the
+  ID from the `<ID> Name.bes` file name), that FXF is checked, converted back
+  and compared (`E1025`), and what FXF cannot hold is reported (`E1020`-`E1022`,
+  `W1020`-`W1022`). Baselines and ComputerGroups are not converted yet, and a
+  file that is not well-formed XML is left to `bes-schema-validate`.
+
+| code | check |
+| --- | --- |
+| `E1000` | not an FXF file (no top-level multipart Content-Type) |
+| `E1001` | a multipart boundary is missing, never used, or never closed |
+| `E1002` | a line in the content equals a boundary, which splits the part |
+| `E1003` | an item is missing Subject, X-Fixlet-ID or X-Fixlet-Type |
+| `E1004` | an unknown X-Fixlet-Type |
+| `E1005` | an X-Fixlet-ID used twice in one FXF |
+| `E1006` | X-Fixlet-Default-Action names no action part |
+| `E1007` | a cid: link with no action part, or an action part with no link |
+| `E1008` | a SuccessCriteria or ActionSettings header that is not valid XML or names no action part |
+| `E1009` | a byte undefined in windows-1252, the FXF character set |
+| `E1010` | a malformed header line, or a control character in a header |
+| `E1011` | an evaluation period in none of the forms the platform writes |
+| `E1012` | an empty X-Relevant-When |
+| `E1013` | an x-bes-textfields-hash not in `sha256,<64 hex>` form |
+| `E1014` | a release date in none of the forms the platform writes |
+| `E1015` | a Subject (Title) that is empty or longer than 255 characters |
+| `E1016` | an X-Fixlet-ID that is not a whole number from 1 to 2147483647 |
+| `E1020` | the BES holds what an FXF item cannot: a line break in a field written as a header (Title, Category, Source..., a MIMEField name or value; written as a space), a MIMEField named like a header FXF uses for the item itself (left out), or a second object in the file (only the first is written) |
+| `E1021` | `GroupRelevance`, which a root's site validation rejects (`bes-relevance-convert-group` converts it); the item is not written |
+| `E1022` | a character windows-1252 (the FXF character set) cannot hold, outside the Description; it is written as `?` |
+| `E1024` | an item converted from FXF fails BES.xsd (the first schema error is shown) |
+| `E1025` | a round trip changes something no known loss (below) explains: the field and both values are shown, at the line of what changed |
+| `W1000` | bare LF line endings (every FXF the platform writes uses CRLF) |
+| `W1020` | a character windows-1252 cannot hold, in the Description (HCL documents such characters as allowed only there; how a root writes them is not confirmed) |
+| `W1021` | a MIMEField named like a field's FXF header (`x-fixlet-source`): gathered, it is read as that field |
+| `W1022` | a line break inside a string in a Relevance (or custom SuccessCriteria): FXF puts relevance on one line, so the string changes |
+
+E-codes fail the hook; `--strict` also fails on warnings. `--disable CODES`
+skips checks. The exit code is the number of failures (errors, plus warnings
+under `--strict`), capped at 255. A file
+opts out with `pre-commit-skip: bes-gather-check`.
+
+A round trip may change these without a finding (the known losses; each one
+has a test showing it stays silent and a test showing a similar but
+unexpected change is still `E1025`):
+
+- `layout`: the XML declaration, comments, CDATA or escaped text, whitespace between elements, and the root's schema-location attributes
+- `domain`: <Domain> is not carried by FXF
+- `empty-is-absent`: an empty element equals an absent one (X-Fixlet-Category is always written; an action with no link text gets an empty link)
+- `line-breaks`: a line break in Description, Relevance, SuccessCriteria or a field written as a header becomes one space (E1020 and W1022 report the cases that change meaning)
+- `header-whitespace`: a header field loses leading whitespace, relevance surrounding whitespace
+- `period-form`: an EvaluationPeriod compares as a duration (PT90M = PT1H30M)
+- `charset`: a character windows-1252 cannot hold compares as '?' (E1022 and W1020 report it)
+- `mimefield-header-name`: a MIMEField named like a field's FXF header compares as that field, if the item has none; one named like any other FXF header is left out (W1021 and E1020 report them)
+- `fxf-header-order`: the order of an item's headers
+- `fxf-structure`: boundaries, MIME-Version, and Content-Type parameters
+- `fxf-inherited-relevance`: relevance an item repeats from its folders
+- `fxf-empty-is-absent`: a header with no value equals an absent one
+- `fxf-date-form`: a release date compares as a date (12/16/2026 = 16 Dec 2026)
+- `fxf-period-form`: a property period compares as a duration (1 day = 24:0:0)
+- `fxf-html-markup`: the text/html part compares by Description and link text, not markup; the generated Analysis activation link is not compared
+- `fxf-action-xml-layout`: SuccessCriteria and ActionSettings headers compare as XML, not text
+- `fxf-url-action`: a default action that only opens a URL (no action part) is not carried: how BES holds one is not known
+- `fxf-repeated-header`: a header repeated with the same value compares once
+
+The FXF writer reproduces the format seen in real root output and BES
+Support FXFs, not a published specification. For a repository site of
+Analyses it matches a BigFix 11 root's gathered FXF byte for byte; the choices
+real output has not confirmed yet are listed in
+[tests/examples/FXF-BES/README.md](https://github.com/jgstew/pre-commit-bigfix/blob/main/tests/examples/FXF-BES/README.md).
 
 ## Development
 
