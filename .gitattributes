@@ -5,3 +5,5 @@
 *.reg working-tree-encoding=UTF-16LE eol=CRLF whitespace=-blank-at-eol
 # vendored console lex schemas: byte-content-significant, keep as committed
 *.schclass -text whitespace=-blank-at-eol,-tab-in-indent,-trailing-space
+# FXF (BigFix site format) test fixtures: CRLF and trailing spaces are significant
+*.fxf -text whitespace=-blank-at-eol

@@ -1,0 +1,23 @@
+x-bes-textfields-hash: sha256,898529368b52c9c4549e46933977b3ad9fb09a9b79c8f9e695c888c129c38f9d
+MIME-Version: 1.0
+Character-Set: windows-1252
+Subject: Example Client Group
+Content-Type: multipart/digest; boundary = "Q5jtzWvA_Example_Boundary_0003"
+
+
+--Q5jtzWvA_Example_Boundary_0003
+Subject: Example Client Group
+X-Relevant-When: (version of client >= "9.5")
+X-Relevant-When: true
+X-Fixlet-ID: 103
+X-Fixlet-Type: ComputerGroup
+Content-Type: multipart/related; boundary = "V'Zy'CZ:8y-Example:Related:0003"
+
+
+--V'Zy'CZ:8y-Example:Related:0003
+Content-Type: text/html; charset=us-ascii
+
+<custom>
+--V'Zy'CZ:8y-Example:Related:0003--
+
+--Q5jtzWvA_Example_Boundary_0003--

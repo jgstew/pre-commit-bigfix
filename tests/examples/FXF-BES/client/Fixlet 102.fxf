@@ -1,0 +1,25 @@
+x-bes-textfields-hash: sha256,46a159ef26403dd7072087698370bbe95421b3093bf949721a0041c976c4d061
+MIME-Version: 1.0
+Character-Set: windows-1252
+Subject: Example Client Baseline
+Content-Type: multipart/digest; boundary = "8sej78eO5'Example=Boundary?0002"
+
+
+--8sej78eO5'Example=Boundary?0002
+Subject: Example Client Baseline
+X-Relevant-When: true
+X-Relevant-When: true
+X-Fixlet-ID: 102
+X-Fixlet-Type: Baseline
+X-Fixlet-Source: Internal
+X-Fixlet-Source-Release-Date: 12/16/2026
+Content-Type: multipart/related; boundary = "8omn,=J4qSP-Example.Related+0002"
+
+
+--8omn,=J4qSP-Example.Related+0002
+Content-Type: text/html; charset=us-ascii
+
+<custom>
+--8omn,=J4qSP-Example.Related+0002--
+
+--8sej78eO5'Example=Boundary?0002--

@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<BES xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="BES.xsd">
+	<Fixlet>
+		<Title>Two Actions - Example</Title>
+		<Description><![CDATA[<P>Example Fixlet with two actions. It changes nothing.</P>]]></Description>
+		<Relevance>windows of operating system</Relevance>
+		<Relevance>not exists file "C:\Windows\Temp\pre-commit-bigfix-example.txt"</Relevance>
+		<Category>Example</Category>
+		<DownloadSize>0</DownloadSize>
+		<Source>Internal</Source>
+		<SourceID>jgstew</SourceID>
+		<SourceReleaseDate>2026-12-16</SourceReleaseDate>
+		<SourceSeverity>Low</SourceSeverity>
+		<CVENames></CVENames>
+		<SANSID></SANSID>
+		<MIMEField>
+			<Name>x-fixlet-modification-time</Name>
+			<Value>Wed, 16 Dec 2026 12:00:00 +0000</Value>
+		</MIMEField>
+		<Domain>BESC</Domain>
+		<DefaultAction ID="Action1">
+			<Description>
+				<PreLink>Click </PreLink>
+				<Link>here</Link>
+				<PostLink> to create the example file.</PostLink>
+			</Description>
+			<ActionScript MIMEType="application/x-Fixlet-Windows-Shell"><![CDATA[// create an empty example file
+createfile until EOF_EXAMPLE
+example
+EOF_EXAMPLE
+delete "C:\Windows\Temp\pre-commit-bigfix-example.txt"
+copy __createfile "C:\Windows\Temp\pre-commit-bigfix-example.txt"]]></ActionScript>
+			<SuccessCriteria Option="RunToCompletion"></SuccessCriteria>
+			<Settings>
+				<HasDayOfWeekConstraint>false</HasDayOfWeekConstraint>
+				<PostActionBehavior Behavior="Nothing"></PostActionBehavior>
+			</Settings>
+			<SettingsLocks>
+				<PostActionBehavior>
+					<Behavior>true</Behavior>
+				</PostActionBehavior>
+			</SettingsLocks>
+		</DefaultAction>
+		<Action ID="Action2">
+			<Description>
+				<PreLink>Click </PreLink>
+				<Link>here</Link>
+				<PostLink> to remove the example file.</PostLink>
+			</Description>
+			<ActionScript MIMEType="application/x-Fixlet-Windows-Shell"><![CDATA[delete "C:\Windows\Temp\pre-commit-bigfix-example.txt"]]></ActionScript>
+		</Action>
+	</Fixlet>
+</BES>
