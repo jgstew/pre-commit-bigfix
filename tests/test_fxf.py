@@ -1376,6 +1376,14 @@ TASK = task()
 TASK_TITLE_AMP = task(Title="A &amp; B")
 
 BES_RULES = {
+    # review: BES.xsd gives ActionScript a default MIMEType
+    "schema-default": (
+        (TASK, TASK.replace(b' MIMEType="application/x-Fixlet-Windows-Shell"', b"")),
+        (
+            TASK.replace(b"application/x-Fixlet-Windows-Shell", b"application/x-sh"),
+            TASK.replace(b' MIMEType="application/x-Fixlet-Windows-Shell"', b""),
+        ),
+    ),
     # corpus: Software Distribution Wizard items carry a MIMEField named
     # x-fixlet-source, which FXF reads back as the Source field (W1021)
     "mimefield-header-name": (
@@ -1772,3 +1780,161 @@ def test_e1020_second_object_in_one_file():
     issues = fxf.check_bes_round_trip(bes, ITEM_PATH)
     assert [(i.code, i.line) for i in issues] == [("E1020", 15)]
     assert "Property" in issues[0].message
+
+
+# Review findings (PR #70), each reduced to a test.
+
+import time  # noqa: E402
+
+AREA = b"<!-- StartFixletButtonArea -->\r\n"
+PRE_ACTION = (
+    b"<PreActionShowUI>true</PreActionShowUI><PreAction><Text>{text}</Text>"
+    b"<AskToSaveWork>false</AskToSaveWork><ShowActionButton>false</ShowActionButton>"
+    b"<ShowCancelButton>false</ShowCancelButton><DeadlineBehavior>RunAutomatically"
+    b"</DeadlineBehavior><DeadlineType>Interval</DeadlineType><DeadlineInterval>P2D"
+    b"</DeadlineInterval><ShowConfirmation>false</ShowConfirmation></PreAction>"
+)
+
+
+def with_pre_action(text):
+    return source_bes("2").replace(
+        b"<HasDayOfWeekConstraint>false</HasDayOfWeekConstraint>",
+        PRE_ACTION.replace(b"{text}", text)
+        + b"<HasDayOfWeekConstraint>false</HasDayOfWeekConstraint>",
+    )
+
+
+def test_action_script_without_mime_type_round_trips_clean():
+    bes = source_bes("2").replace(
+        b'<ActionScript MIMEType="application/x-Fixlet-Windows-Shell"><![CDATA[delete',
+        b"<ActionScript><![CDATA[delete",
+    )
+    assert fxf.check_bes_round_trip(bes, source_by_id()["2"]) == []
+
+
+def test_action_without_action_script_does_not_crash():
+    bes = TASK.replace(
+        b'<ActionScript MIMEType="application/x-Fixlet-Windows-Shell"><![CDATA[// nothing]]></ActionScript>\n',
+        b"",
+    )
+    raw, _issues = fxf.bes_to_fxf(bes, ITEM_PATH)
+    assert fxf.validate_fxf(raw) == []
+
+
+def test_multi_line_settings_text_is_a_known_loss():
+    """Like the Description, how a root writes it is not confirmed yet (#71)."""
+    bes = with_pre_action(b"Line one\nLine two")
+    assert fxf.check_bes_round_trip(bes, source_by_id()["2"]) == []
+
+
+def test_settings_text_change_beyond_line_breaks_is_still_e1025():
+    first, second = with_pre_action(b"Line one\nLine two"), with_pre_action(
+        b"Line one  Line two"
+    )
+    assert fxf.diff_normalized(first, second) != []
+
+
+@pytest.mark.parametrize(
+    "old, new, label",
+    [
+        (
+            b"Content-id: Action1\r\n",
+            b"Content-id: Action1\r\nX-Extra: important\r\n",
+            "X-Extra",
+        ),
+        (
+            b"Content-Type: text/html; charset=us-ascii\r\n",
+            b"Content-Type: text/html; charset=us-ascii\r\nX-Extra: important\r\n",
+            "X-Extra",
+        ),
+        (
+            b"<!-- EndFixletButtonArea -->",
+            b"<!-- EndFixletButtonArea --><P>Trailing note</P>",
+            "after the button area",
+        ),
+        (
+            b"<!-- StartBESFixletMessage -->",
+            b"<P>Leading note</P><!-- StartBESFixletMessage -->",
+            "before the message",
+        ),
+    ],
+)
+def test_e1025_fxf_content_fxf_to_bes_drops(old, new, label):
+    issues = fxf.check_fxf_round_trip(minimal_with(old, new))
+    assert [i.code for i in issues] == ["E1025"], issues
+    assert label in issues[0].message
+
+
+def test_e1025_lines_after_a_folded_mimefield():
+    bes = TASK.replace(
+        b"<MIMEField><Name>x-fixlet-modification-time</Name>",
+        b"<MIMEField><Name>Subject</Name><Value>s</Value></MIMEField>\n"
+        b"<MIMEField><Name>x-fixlet-modification-time</Name>",
+    ).replace(
+        b"<Domain>",
+        b"<MIMEField><Name>a:b</Name><Value>c</Value></MIMEField>\n<Domain>",
+    )
+    issues = fxf.check_bes_round_trip(bes, ITEM_PATH)
+    assert {(i.code, i.line) for i in issues} == {("E1020", 9), ("E1025", 11)}
+
+
+def test_deeply_nested_digests_do_not_recurse_out():
+    depth = 400
+    head = b"".join(
+        b'Subject: f\r\nContent-Type: multipart/digest; boundary="B%d"\r\n\r\n--B%d\r\n\r\n'
+        % (i, i)
+        for i in range(depth)
+    )
+    tail = b"".join(b"--B%d--\r\n" % i for i in reversed(range(depth)))
+    raw = (
+        b"MIME-Version: 1.0\r\n"
+        + head
+        + b"Subject: x\r\nContent-Type: text/plain\r\n\r\nhi\r\n"
+        + tail
+    )
+    codes = [i.code for i in fxf.validate_fxf(raw)]
+    assert "E1000" in codes
+    fxf.check_fxf_round_trip(raw)
+
+
+def test_e1008_dtd_in_an_action_xml_header():
+    raw = minimal_with(
+        b'SuccessCriteria: <?xml version="1.0" encoding="UTF-8"?> <ActionSuccessCriteria',
+        b'SuccessCriteria: <?xml version="1.0"?><!DOCTYPE A [<!ENTITY x "y">]> <ActionSuccessCriteria',
+    ).replace(
+        b'Option="RunToCompletion"></SuccessCriteria>',
+        b'Option="CustomRelevance">&x;</SuccessCriteria>',
+    )
+    issues = fxf.validate_fxf(raw)
+    assert [i.code for i in issues] == ["E1008"]
+    assert "DTD" in issues[0].message
+    fxf.check_fxf_round_trip(raw)
+
+
+def test_digest_part_with_explicit_message_rfc822_is_the_item():
+    raw = minimal_with(
+        b"--D1D\r\n\r\nSubject: Example",
+        b"--D1D\r\nContent-Type: message/rfc822\r\n\r\nSubject: Example",
+    )
+    assert fxf.validate_fxf(raw) == []
+    assert fxf.check_fxf_round_trip(raw) == []
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        minimal_with(AREA, AREA + b'<a  href="http://x" ' * 3000),
+        minimal_with(AREA, AREA + b"<!-- StartBESFixletPrelink -->x" * 4000),
+        minimal_with(AREA, AREA + b'<a href="x">' * 4000),
+        minimal_with(AREA, AREA + b'<a href="cid:x' * 4000),
+        MIN.replace(
+            b"<!-- StartBESFixletMessage -->", b"<!-- StartBESFixletMessage -->" * 4000
+        ).replace(b"<!-- EndBESFixletMessage -->", b""),
+    ],
+    ids=["url-anchor", "prelink", "anchor", "cid-quote", "message"],
+)
+def test_crafted_html_is_checked_in_linear_time(raw):
+    start = time.monotonic()
+    fxf.validate_fxf(raw)
+    fxf.check_fxf_round_trip(raw)
+    assert time.monotonic() - start < 3
