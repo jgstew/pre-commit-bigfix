@@ -953,3 +953,43 @@ def test_e1024_converted_item_fails_the_schema():
     assert [i.code for i in issues] == ["E1024"]
     assert issues[0].line == 10  # the item's first header
     assert "DownloadSize" in issues[0].message
+
+
+def test_e1024_text_xml_cannot_hold():
+    raw = MINIMAL.read_bytes().replace(b"// nothing", b"// bell \x07 here")
+    bes, issues = to_bes(raw)
+    assert bes is None
+    assert [(i.code, i.line) for i in issues] == [("E1024", 10)]
+    assert "cannot be written as BES XML" in issues[0].message
+
+
+def test_unreadable_release_date_is_left_out_for_check_fxf_to_report():
+    raw = MINIMAL.read_bytes().replace(b"16 Dec 2026", b"16.12.2026")
+    bes, issues = to_bes(raw)
+    assert tree(bes).find("Task/SourceReleaseDate") is None
+    assert issues == []
+
+
+@pytest.mark.parametrize("period", ["", "soon", "1:2", "1 week"])
+def test_unrecognized_periods_give_none(period):
+    assert fxf.period_to_iso(period) is None
+
+
+def test_template_parts_that_are_not_properties_are_skipped():
+    raw = (
+        (CLIENT / "Fixlet 104.fxf")
+        .read_bytes()
+        .replace(
+            b"Content-Type: application/x-bigfix-itclient-property\r\n",
+            b"Content-Type: application/x-bigfix-itclient-property-reference\r\n",
+        )
+    )
+    bes, _ = to_bes(raw)
+    assert tree(bes).findall("Analysis/Property") == []
+
+
+def test_success_criteria_xml_that_does_not_parse_is_left_out():
+    raw = MINIMAL.read_bytes().replace(b"</ActionSuccessCriteria>", b"")
+    bes, issues = to_bes(raw)
+    assert tree(bes).find("Task/DefaultAction/SuccessCriteria") is None
+    assert issues == []
