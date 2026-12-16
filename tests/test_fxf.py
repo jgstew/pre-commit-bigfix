@@ -1773,13 +1773,41 @@ def test_e1020_mimefield_named_like_a_structural_header_is_not_written(name):
     )
 
 
-def test_e1020_second_object_in_one_file():
-    bes = TASK.replace(
-        b"</Task>\n", b'</Task>\n<Property Name="P" ID="1">true</Property>\n'
+TASK_ELEMENT = TASK[TASK.index(b"<Task>") : TASK.index(b"</BES>")]  # lines 4-14
+
+
+def with_objects(*elements):
+    """TASK, then `elements` as more objects in the same file (line 15 on)."""
+    return TASK.replace(b"</BES>", b"".join(elements) + b"</BES>")
+
+
+def test_a_file_of_several_objects_is_valid():
+    """A valid file can hold many objects (one in bigfix-content has 6060)."""
+    bes = with_objects(b'<Property Name="P" ID="1">true</Property>\n', TASK_ELEMENT)
+    assert fxf.check_bes_round_trip(bes, ITEM_PATH) == []
+
+
+@pytest.mark.parametrize(
+    "old, new, finding",
+    [
+        (
+            b"<Name>x-fixlet",
+            b"<Name>a:b</Name><Value>c</Value></MIMEField>\n"
+            b"<MIMEField><Name>x-fixlet",
+            ("E1025", 22),
+        ),
+        (b"<Title>Item - Example", b"<Title>Item\nExample", ("E1020", 17)),
+    ],
+)
+def test_every_object_of_a_file_is_round_tripped(old, new, finding):
+    """Each object is checked as its own item, at its own lines."""
+    bes = with_objects(
+        b'<Property Name="P" ID="1">true</Property>\n',
+        TASK_ELEMENT.replace(old, new),
     )
-    issues = fxf.check_bes_round_trip(bes, ITEM_PATH)
-    assert [(i.code, i.line) for i in issues] == [("E1020", 15)]
-    assert "Property" in issues[0].message
+    assert [(i.code, i.line) for i in fxf.check_bes_round_trip(bes, ITEM_PATH)] == [
+        finding
+    ]
 
 
 # Review findings (PR #70), each reduced to a test.
@@ -1985,3 +2013,55 @@ def test_link_groups_are_read_like_the_link_group_markup(html, links):
 )
 def test_url_link_is_an_http_anchor_with_the_link_marker(html, expected):
     assert fxf._has_url_link(html) is expected
+
+
+# Performance: each check reads its input in about linear time. The limits
+# are many times what a run takes, and far under what a quadratic path took.
+
+SUBJECT = b"Subject: Example Item\r\n"
+
+
+def mime_fields(count, name="x-n"):
+    return b"".join(
+        b"<MIMEField><Name>%s</Name><Value>v%d</Value></MIMEField>\n"
+        % (name.encode(), number)
+        for number in range(count)
+    )
+
+
+def timed(check, *args):
+    start = time.monotonic()
+    result = check(*args)
+    return result, time.monotonic() - start
+
+
+def test_many_sibling_elements_compare_in_linear_time():
+    bes = TASK.replace(b"<Domain>", mime_fields(20000) + b"<Domain>")
+    issues, seconds = timed(fxf.check_bes_round_trip, bes, ITEM_PATH)
+    assert issues == [] and seconds < 5
+
+
+def test_many_changed_elements_report_in_linear_time():
+    bes = TASK.replace(b"<Domain>", mime_fields(20000, "a:b") + b"<Domain>")
+    issues, seconds = timed(fxf.check_bes_round_trip, bes, ITEM_PATH)
+    assert len(issues) == 40000 and seconds < 5  # each Name and Value
+
+
+def test_a_long_description_compares_in_linear_time():
+    bes = task(Description="<P>" + "word " * 1000000 + "</P>")
+    issues, seconds = timed(fxf.check_bes_round_trip, bes, ITEM_PATH)
+    assert issues == [] and seconds < 3
+
+
+def test_a_header_folded_over_many_lines_parses_in_linear_time():
+    raw = minimal_with(SUBJECT, SUBJECT + b" x\r\n" * 1000000)
+    issues, seconds = timed(fxf.validate_fxf, raw)
+    assert [i.code for i in issues] == ["E1015"] and seconds < 8
+
+
+def test_many_repeated_headers_compare_in_linear_time():
+    raw = minimal_with(
+        SUBJECT, SUBJECT + b"".join(b"Subject: s%d\r\n" % n for n in range(20000))
+    )
+    issues, seconds = timed(fxf.check_fxf_round_trip, raw)
+    assert len(issues) == 20000 and seconds < 5
