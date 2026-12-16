@@ -1346,10 +1346,56 @@ def analysis_period(period):
     )
 
 
+def url_action_fxf(raw):
+    """`raw` (minimal.fxf) with its default action made a URL link, no part."""
+    raw = (
+        raw.replace(
+            b"X-Fixlet-Default-Action: Action1", b"X-Fixlet-Default-Action: Link1"
+        )
+        .replace(b'href="cid:Action1"', b'href="https://example.com/readme.html"')
+        .replace(b"Content-id: Action1\r\n", b"")
+    )
+    raw = re.sub(rb"SuccessCriteria: [^\r]*\r\n", b"", raw)
+    return (
+        raw[: raw.index(b"--F7\r\nContent-Type: application")]
+        + b"--F7--\r\n--D1D--\r\n"
+    )
+
+
+def without_line(raw, line):
+    assert raw.count(line + b"\r\n") == 1, line
+    return raw.replace(line + b"\r\n", b"")
+
+
+def with_extra_line(raw, after, line):
+    assert raw.count(after + b"\r\n") == 1, after
+    return raw.replace(after + b"\r\n", after + b"\r\n" + line + b"\r\n")
+
+
 TASK = task()
 TASK_TITLE_AMP = task(Title="A &amp; B")
 
 BES_RULES = {
+    # corpus: Software Distribution Wizard items carry a MIMEField named
+    # x-fixlet-source, which FXF reads back as the Source field (W1021)
+    "mimefield-header-name": (
+        (
+            task(MIMEName="x-fixlet-source", MIMEValue="Internal"),
+            TASK.replace(
+                b"<MIMEField><Name>x-fixlet-modification-time</Name>"
+                b"<Value>Wed, 16 Dec 2026 12:00:00 +0000</Value></MIMEField>\n",
+                b"",
+            ),
+        ),
+        (
+            task(MIMEName="x-fixlet-sources", MIMEValue="Internal"),
+            TASK.replace(
+                b"<MIMEField><Name>x-fixlet-modification-time</Name>"
+                b"<Value>Wed, 16 Dec 2026 12:00:00 +0000</Value></MIMEField>\n",
+                b"",
+            ),
+        ),
+    ),
     "layout": (
         (
             TASK_TITLE_AMP,
@@ -1407,6 +1453,34 @@ def swap_lines(raw, first, second):
 MIN = MINIMAL.read_bytes()
 
 FXF_RULES = {
+    # corpus: BigFix Inventory items whose default action only opens a URL
+    "fxf-url-action": (
+        (
+            url_action_fxf(MIN),
+            without_line(url_action_fxf(MIN), b"X-Fixlet-Default-Action: Link1"),
+        ),
+        (
+            minimal_with(
+                b"X-Fixlet-Default-Action: Action1", b"X-Fixlet-Default-Action: Action9"
+            ),
+            without_line(MIN, b"X-Fixlet-Default-Action: Action1"),
+        ),
+    ),
+    # corpus: an SCM Reporting item repeats X-Fixlet-CVE with the same value
+    "fxf-repeated-header": (
+        (
+            MIN,
+            with_extra_line(
+                MIN, b"X-Fixlet-Source: Internal", b"X-Fixlet-Source: Internal"
+            ),
+        ),
+        (
+            MIN,
+            with_extra_line(
+                MIN, b"X-Fixlet-Source: Internal", b"X-Fixlet-Source: Other"
+            ),
+        ),
+    ),
     "fxf-header-order": (
         (
             MIN,
@@ -1641,3 +1715,60 @@ def test_e1025_attribute_the_writer_does_not_carry_is_at_its_element():
     issues = fxf.check_bes_round_trip(bes, source_by_id()["3"])
     assert [(i.code, i.line) for i in issues] == [("E1025", 16)]
     assert "@KeepStatistics" in issues[0].message
+
+
+# Corpus findings: each case reduced to a synthetic fixture.
+
+
+def test_fxf_round_trip_of_a_url_default_action_is_clean():
+    assert fxf.check_fxf_round_trip(url_action_fxf(MIN)) == []
+
+
+def test_e1025_repeated_header_with_another_value_is_at_that_header():
+    raw = with_extra_line(MIN, b"X-Fixlet-Source: Internal", b"X-Fixlet-Source: Other")
+    issues = fxf.check_fxf_round_trip(raw)
+    assert [(i.code, i.line) for i in issues] == [("E1025", 16)]
+    assert "header X-Fixlet-Source [2]" in issues[0].message
+
+
+def test_w1021_mimefield_named_like_a_field_header():
+    bes = task(MIMEName="x-fixlet-source", MIMEValue="Software Distribution Wizard")
+    bes = bes.replace(b"<Source>Internal</Source>\n", b"")
+    issues = fxf.check_bes_round_trip(bes, ITEM_PATH)
+    assert [(i.code, i.line) for i in issues] == [("W1021", 8)]
+    assert "Source" in issues[0].message
+
+
+def test_w1021_when_the_field_is_also_there():
+    bes = task(MIMEName="X-Fixlet-Source", MIMEValue="Software Distribution Wizard")
+    assert [i.code for i in fxf.check_bes_round_trip(bes, ITEM_PATH)] == ["W1021"]
+
+
+def test_mimefield_named_like_a_field_header_becomes_that_field():
+    bes = task(MIMEName="x-fixlet-category", MIMEValue="Wizard")
+    _raw, item, ancestors, _ = written(bes)
+    back, _ = fxf.fxf_to_bes(item, ancestors)
+    assert tree(back).findtext("Task/Category") == "Wizard"
+
+
+@pytest.mark.parametrize(
+    "name", ["Subject", "content-type", "X-Fixlet-ID", "SuccessCriteria"]
+)
+def test_e1020_mimefield_named_like_a_structural_header_is_not_written(name):
+    raw, issues = fxf.bes_to_fxf(task(MIMEName=name, MIMEValue="x"), ITEM_PATH)
+    assert [(i.code, i.line) for i in issues] == [("E1020", 9)]
+    assert name in issues[0].message
+    assert f"{name}: x".encode() not in raw
+    assert (
+        fxf.check_bes_round_trip(task(MIMEName=name, MIMEValue="x"), ITEM_PATH)
+        == issues
+    )
+
+
+def test_e1020_second_object_in_one_file():
+    bes = TASK.replace(
+        b"</Task>\n", b'</Task>\n<Property Name="P" ID="1">true</Property>\n'
+    )
+    issues = fxf.check_bes_round_trip(bes, ITEM_PATH)
+    assert [(i.code, i.line) for i in issues] == [("E1020", 15)]
+    assert "Property" in issues[0].message
