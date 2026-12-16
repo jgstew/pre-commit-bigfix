@@ -1080,7 +1080,7 @@ def test_id_comes_from_the_filename_prefix():
 def test_file_with_no_id_prefix_gets_a_placeholder_and_no_finding():
     """A name with no `<ID> ` prefix is bes-siterepo-validate-layout's E800."""
     raw, item, _ancestors, issues = written(task(), Path("Item - Example.bes"))
-    assert item.header("X-Fixlet-ID") == "0"
+    assert item.header("X-Fixlet-ID") == fxf.PLACEHOLDER_ID == "1"
     assert issues == []
     assert fxf.validate_fxf(raw) == []
 
@@ -1222,14 +1222,14 @@ def test_baselines_and_groups_are_not_written_in_v1(kind):
 
 def test_e1020_newline_in_title():
     raw, issues = fxf.bes_to_fxf(task(Title="Item\nExample"), ITEM_PATH)
-    assert [(i.code, i.line) for i in issues] == [("E1020", 5)]
+    assert [(i.code, i.line) for i in issues] == [("E1020", 4)]
     assert "Title" in issues[0].message
     assert b"Subject: Item Example\r\n" in raw
 
 
 def test_e1020_newline_in_mimefield_value():
     _raw, issues = fxf.bes_to_fxf(task(MIMEValue="one\ntwo"), ITEM_PATH)
-    assert [(i.code, i.line) for i in issues] == [("E1020", 10)]
+    assert [(i.code, i.line) for i in issues] == [("E1020", 9)]
     assert "MIMEField" in issues[0].message
 
 
@@ -1242,7 +1242,7 @@ def test_e1021_group_relevance_is_not_written():
 
 def test_e1022_character_outside_windows_1252_in_a_header_field():
     raw, issues = fxf.bes_to_fxf(task(Title="Item \u2603 Example"), ITEM_PATH)
-    assert [(i.code, i.line) for i in issues] == [("E1022", 5)]
+    assert [(i.code, i.line) for i in issues] == [("E1022", 4)]
     assert "U+2603" in issues[0].message
     assert b"Subject: Item ? Example\r\n" in raw
 
@@ -1254,7 +1254,7 @@ def test_e1022_character_outside_windows_1252_in_the_action_script():
 
 def test_w1020_character_outside_windows_1252_in_the_description():
     _raw, issues = fxf.bes_to_fxf(task(Description="<P>\u2603</P>"), ITEM_PATH)
-    assert [(i.code, i.line) for i in issues] == [("W1020", 6)]
+    assert [(i.code, i.line) for i in issues] == [("W1020", 5)]
 
 
 def test_windows_1252_characters_are_fine_everywhere():
@@ -1265,7 +1265,7 @@ def test_windows_1252_characters_are_fine_everywhere():
 
 def test_w1022_newline_inside_a_relevance_string():
     _raw, issues = fxf.bes_to_fxf(task(Relevance='exists file "a\nb"'), ITEM_PATH)
-    assert [(i.code, i.line) for i in issues] == [("W1022", 7)]
+    assert [(i.code, i.line) for i in issues] == [("W1022", 6)]
 
 
 def test_newline_outside_relevance_strings_is_fine():
@@ -1300,3 +1300,27 @@ def test_build_site_reports_issues_by_file(tmp_path):
     built, issues = fxf.build_site_fxf(tmp_path, "Top")
     assert built is not None
     assert [(p.name, i.code) for p, i in issues] == [("7 Item - Example.bes", "E1020")]
+
+
+def test_unreadable_source_release_date_is_written_as_found():
+    bes = task().replace(b"2026-12-09", b"9.12.2026")
+    raw, item, _ancestors, _ = written(bes)
+    assert item.header("X-Fixlet-Source-Release-Date") == "9.12.2026"
+    assert [i.code for i in fxf.validate_fxf(raw)] == ["E1014"]
+
+
+def test_xml_comments_in_bes_are_ignored():
+    bes = task().replace(b"<Task>", b"<Task><!-- a comment -->")
+    raw, issues = fxf.bes_to_fxf(bes, ITEM_PATH)
+    assert issues == []
+    assert b"comment" not in raw
+
+
+def test_property_without_evaluation_period_writes_no_period_header():
+    bes = source_bes("3").replace(b' EvaluationPeriod="PT6H"', b"")
+    _raw, item, ancestors, _ = written(bes)
+    template = next(p for p in item.parts if p.content_type == fxf.ANALYSIS_TEMPLATE)
+    second = template.inner.parts[1]
+    assert second.header("X-Relevance-Evaluation-Period") is None
+    back, _ = fxf.fxf_to_bes(item, ancestors)
+    assert fxf.diff_normalized(back, bes) == []

@@ -27,6 +27,7 @@ both `Content-Type` and `content-type`.
 import datetime
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from lxml import etree
 
@@ -862,9 +863,7 @@ def _add_actions(content, item, links):
 
 
 def _action_xml(item):
-    """Map ContentID to the elements its SuccessCriteria/ActionSettings headers
-    hold.
-    """
+    """Map each ContentID to its SuccessCriteria/ActionSettings elements."""
     found = {}
     for header in ("SuccessCriteria", "ActionSettings"):
         for value in item.header_all(header):
@@ -942,18 +941,426 @@ def diff_normalized(first, second):
 
 
 # --- BES -> FXF -------------------------------------------------------------------
+#
+# The writer reproduces what a BigFix 11 root publishes for a repository site,
+# as far as real output has shown it; tests/examples/FXF-BES/README.md lists
+# the choices no sample has confirmed yet.
+
+MONTHS = (
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
+ID_PREFIX_RE = re.compile(r"^(\d+) ")
+ISO_PERIOD_RE = re.compile(
+    r"^P(?:(\d+)D)?(?:T(?=\d)(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$"
+)
+STRING_LITERAL_RE = re.compile(r'"[^"]*"')
+FXF_CHARSET = "cp1252"
+PLACEHOLDER_ID = "1"  # E1016 rejects 0
+DIGEST_PERIODS = (
+    "X-Relevance-Evaluation-Period: 0:0:1",
+    "X-Relevance-Child-Evaluation-Period: 0:0:1",
+)
+# BES elements written as an item header, after X-Fixlet-Default-Action.
+ELEMENT_HEADERS = (
+    ("Source", "X-Fixlet-Source"),
+    ("SourceSeverity", "X-Fixlet-Source-Severity"),
+    ("SourceID", "X-Fixlet-Source-ID"),
+    ("SourceReleaseDate", "X-Fixlet-Source-Release-Date"),
+    ("DownloadSize", "X-Fixlet-Download-Size"),
+    ("CVENames", "X-Fixlet-CVE"),
+    ("SANSID", "X-Fixlet-SANS"),
+)
+# Elements whose text lands on one header line: a line break there is lost.
+HEADER_TEXT_ELEMENTS = frozenset({"Title", "Category", "Name", "Value"}) | {
+    element for element, _ in ELEMENT_HEADERS
+}
+# Action children that each one-line XML header carries, in schema order.
+ACTION_XML_HEADERS = (
+    ("ActionSettings", "ActionSettings", ("Settings", "SettingsLocks")),
+    (
+        "SuccessCriteria",
+        "ActionSuccessCriteria",
+        ("SuccessCriteria", "SuccessCriteriaLocked"),
+    ),
+)
+ACTION_LINK = (
+    "<!-- StartBESFixletPrelink -->{0}<!-- EndBESFixletPrelink -->"
+    '<a href="cid:{3}"><!-- StartBESFixletLink -->{1}<!-- EndBESFixletLink --></a>'
+    "<!-- StartBESFixletPostlink -->{2}<!-- EndBESFixletPostlink -->"
+)
+ANALYSIS_LINK = (
+    "<!-- StartBESFixletPrelink -->Click <!-- EndBESFixletPrelink -->"
+    '<A href="cid:Action1"><!-- StartBESFixletLink -->here<!-- EndBESFixletLink --></a> '
+    "<!-- StartBESFixletPostlink --> to __BESConsole_activate_or_stop this analysis."
+    "<!-- EndBESFixletPostlink -->"
+)
 
 
 def bes_to_fxf(bes, path, folder=(), site_relevance=None):
-    """Write one BES item as a site-flavour FXF; return (bytes or None, issues)."""
-    raise NotImplementedError
+    """Write one BES item as a site-flavour FXF; return (bytes or None, issues).
+
+    `path` is the item's file: its `<ID> ` name prefix becomes X-Fixlet-ID
+    (PLACEHOLDER_ID when there is none, which bes-siterepo-validate-layout
+    reports). `folder` names the digests from the top folder down to the
+    item's own; by default it is just the file's directory. `site_relevance`
+    (the site.xml relevance) goes on the top digest. Issue lines are lines of
+    the BES file. Baselines, ComputerGroups and other non-item content give
+    (None, []); GroupRelevance gives (None, [E1021]).
+    """
+    path = Path(path)
+    lines, issues = _item_lines(bes, path)
+    if lines is None:
+        return None, issues
+    names = list(folder) or [path.parent.name or "Site"]
+
+    def nest(depth):
+        inner = (lambda _counter: lines) if depth == len(names) - 1 else nest(depth + 1)
+        relevance = site_relevance if depth == 0 else None
+        return lambda counter: _digest_lines(names[depth], relevance, [inner], counter)
+
+    return _encode(nest(0)([0])), issues
 
 
 def build_site_fxf(source_dir, top):
-    """Write `<top>.fxf` for a repository site checkout; return (bytes, issues)."""
-    raise NotImplementedError
+    """Write `<top>.fxf` for a repository site checkout.
+
+    `source_dir` holds siteConfig.xml (whose BesFileDir names the content
+    folder) and, optionally, site.xml. Returns (bytes, [(path, issue)]), or
+    (None, []) when `top` holds no .bes file, as a root publishes no FXF for
+    a folder of only digest.xml. Raises ValueError without a BesFileDir.
+    """
+    source_dir = Path(source_dir)
+    config = source_dir / "siteConfig.xml"
+    content = None
+    if config.is_file():
+        content = etree.parse(str(config), _XML_PARSER).findtext("BesFileDir")
+    if not content or not content.strip():
+        raise ValueError(f"{config} names no BesFileDir")
+    folder = source_dir / content.strip() / top
+    if not _has_bes(folder):
+        return None, []
+    site_xml = source_dir / "site.xml"
+    relevance = []
+    if site_xml.is_file():
+        relevance = [
+            r.text or ""
+            for r in etree.parse(str(site_xml), _XML_PARSER).findall("Relevance")
+        ]
+    issues = []
+    return _encode(_folder_lines(folder, top, relevance, issues)([0])), issues
+
+
+def _has_bes(folder):
+    return folder.is_dir() and any(
+        p.suffix.lower() == ".bes" for p in folder.rglob("*")
+    )
+
+
+def _folder_lines(folder, name, relevance, issues):
+    """A function of the digest counter giving the lines of `folder`'s digest."""
+
+    def item(path):
+        def render(_counter):
+            lines, found = _item_lines(path.read_bytes(), path)
+            issues.extend((path, issue) for issue in found)
+            return lines
+
+        return render
+
+    files = sorted(
+        (p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".bes"),
+        key=_item_order,
+    )
+    folders = sorted((p for p in folder.iterdir() if _has_bes(p)), key=lambda p: p.name)
+    entries = [item(p) for p in files]
+    entries += [_folder_lines(sub, sub.name, None, issues) for sub in folders]
+    return lambda counter: _digest_lines(name, relevance, entries, counter)
+
+
+def _item_order(path):
+    prefix = ID_PREFIX_RE.match(path.name)
+    return (0, int(prefix.group(1)), path.name) if prefix else (1, 0, path.name)
+
+
+def _digest_lines(name, relevance, entries, counter):
+    """Lines of one digest; `entries` are functions of the counter giving lines.
+
+    A digest takes its number when it starts, before its children, so the
+    numbers run in document order. An entry giving None (content v1 does not
+    write) is left out.
+    """
+    counter[0] += 1
+    boundary = f"D{counter[0]}D"
+    lines = ["MIME-Version: 1.0", f"Subject: {name}"]
+    lines += [f"X-Relevant-When: {_flat(r).strip()}" for r in relevance or ()]
+    lines += [
+        *DIGEST_PERIODS,
+        f'Content-Type: multipart/digest; boundary="{boundary}"',
+        "",
+    ]
+    for entry in entries:
+        body = entry(counter)
+        if body is not None:
+            lines += [f"--{boundary}", "", *body]
+    lines.append(f"--{boundary}--")
+    return lines
+
+
+def _encode(lines):
+    return ("\r\n".join(lines) + "\r\n").encode(FXF_CHARSET, errors="replace")
+
+
+def _flat(text):
+    return (text or "").replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+
+
+def _item_lines(bes, path):
+    """Lines of one item message; (None, issues) for content v1 does not write."""
+    root = etree.fromstring(bes, _XML_PARSER)
+    content = next((e for e in root if isinstance(e.tag, str)), None)
+    if content is None or content.tag not in CONVERTED_TYPES:
+        return None, []
+    group = content.find("GroupRelevance")
+    if group is not None:
+        return None, [
+            FxfIssue(
+                group.sourceline,
+                "E1021",
+                "GroupRelevance cannot be published to a repository site "
+                "(the root's site validation rejects it); use Relevance "
+                "(bes-relevance-convert-group converts it)",
+            )
+        ]
+    issues = _writer_issues(content)
+    prefix = ID_PREFIX_RE.match(path.name)
+    fixlet_id = prefix.group(1) if prefix else PLACEHOLDER_ID
+    actions = [e for e in content if e.tag in ("DefaultAction", "Action")]
+    actions.sort(key=lambda e: e.tag != "DefaultAction")
+    headers = [("Subject", content.findtext("Title"))]
+    headers += [
+        ("X-Relevant-When", _flat(r.text).strip()) for r in content.findall("Relevance")
+    ]
+    headers += [
+        ("X-Fixlet-ID", fixlet_id),
+        ("X-Fixlet-Category", content.findtext("Category") or ""),
+    ]
+    default = content.find("DefaultAction")
+    if default is not None:
+        headers.append(("X-Fixlet-Default-Action", default.get("ID")))
+    for element, header in ELEMENT_HEADERS:
+        found = content.find(element)
+        if found is not None:
+            value = found.text or ""
+            headers.append(
+                (header, _fxf_date(value) if element == "SourceReleaseDate" else value)
+            )
+    for header, holder, children in ACTION_XML_HEADERS:
+        for action in actions:
+            kept = [e for e in action if e.tag in children]
+            if kept:
+                inner = " ".join(_one_line(e) for e in kept)
+                content_id = _attr(action.get("ID"))
+                value = (
+                    '<?xml version="1.0" encoding="UTF-8"?> '
+                    f'<{holder} ContentID="{content_id}"> {inner} </{holder}>'
+                )
+                headers.append((header, value))
+    headers += [
+        (m.findtext("Name"), m.findtext("Value") or "")
+        for m in content.findall("MIMEField")
+    ]
+    boundary = f"F{fixlet_id}"
+    headers += [
+        ("X-Fixlet-Type", content.tag),
+        ("Content-Type", f'multipart/related; boundary="{boundary}"'),
+    ]
+    lines = [f"{name}: {_flat(value)}" for name, value in headers]
+    lines += ["", f"--{boundary}", "Content-Type: text/html; charset=us-ascii", ""]
+    lines.append(
+        "<!-- StartBESFixletMessage -->"
+        f"{_flat(content.findtext('Description'))}<!-- EndBESFixletMessage -->"
+    )
+    lines.append("<!-- StartFixletButtonArea -->")
+    if content.tag == "Analysis":
+        links = ANALYSIS_LINK
+    else:
+        links = "".join(
+            ACTION_LINK.format(
+                *(
+                    action.findtext(f"Description/{n}") or ""
+                    for n in ("PreLink", "Link", "PostLink")
+                ),
+                action.get("ID"),
+            )
+            for action in actions
+        )
+    lines += [links + "<!-- EndFixletButtonArea -->", ""]
+    if content.tag == "Analysis":
+        lines += _analysis_template_lines(content, fixlet_id, boundary)
+    else:
+        for action in actions:
+            script = action.find("ActionScript")
+            mime_type = script.get("MIMEType", "application/x-Fixlet-Windows-Shell")
+            lines += [
+                f"--{boundary}",
+                f"Content-id: {action.get('ID')}",
+                f"Content-Type: {mime_type}",
+                "",
+            ]
+            lines += _body_lines(script.text)
+    lines.append(f"--{boundary}--")
+    return lines, issues
+
+
+def _analysis_template_lines(content, fixlet_id, boundary):
+    inner = f"AF{fixlet_id}"
+    lines = [
+        f"--{boundary}",
+        "Content-id: Action1",
+        f"Content-Type: {ANALYSIS_TEMPLATE}",
+        "",
+        f'Content-Type: multipart/related; boundary="{inner}"',
+        "",
+    ]
+    for prop in content.findall("Property"):
+        lines += [
+            f"--{inner}",
+            f"Content-Type: {PROPERTY_TYPE}; charset=us-ascii",
+            f"Subject: {_flat(prop.get('Name'))}",
+            f"X-Property-ID: {prop.get('ID', '')}",
+        ]
+        period = prop.get("EvaluationPeriod")
+        if period is not None:
+            lines.append(
+                f"X-Relevance-Evaluation-Period: {iso_to_period(period) or period}"
+            )
+        lines += ["", *_body_lines(prop.text)]
+    lines.append(f"--{inner}--")
+    return lines
+
+
+def _body_lines(text):
+    return (text or "").replace("\r\n", "\n").split("\n")
+
+
+def _fxf_date(value):
+    try:
+        # Naive on purpose: a release date is a calendar date, not an instant.
+        day = datetime.datetime.strptime(value.strip(), "%Y-%m-%d")  # noqa: DTZ007
+    except ValueError:
+        return value  # written as found, so check_fxf's E1014 reports it
+    return f"{day.day:02d} {MONTHS[day.month - 1]} {day.year}"
+
+
+def _one_line(element):
+    """Serialize `element` the way FXF's one-line XML headers hold it."""
+    attrs = "".join(
+        f' {name}="{_attr(value)}"' for name, value in element.attrib.items()
+    )
+    children = [e for e in element if isinstance(e.tag, str)]
+    if children:
+        inner = " ".join(_one_line(child) for child in children)
+        return f"<{element.tag}{attrs}> {inner} </{element.tag}>"
+    text = (
+        _flat(element.text)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+    return f"<{element.tag}{attrs}>{text}</{element.tag}>"
+
+
+def _attr(value):
+    return (
+        (value or "")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def _writer_issues(content):
+    """E1020, E1022, W1020 and W1022: what writing `content` as FXF loses."""
+    issues = []
+    for element in content.iter():
+        if not isinstance(element.tag, str):
+            continue
+        text = element.text or ""
+        if element.tag in HEADER_TEXT_ELEMENTS and re.search(r"[\r\n]", text):
+            label = "MIMEField " if element.getparent().tag == "MIMEField" else ""
+            issues.append(
+                FxfIssue(
+                    element.sourceline,
+                    "E1020",
+                    f"{label}{element.tag} has a line break, which an FXF header "
+                    "cannot hold (it is written as a space)",
+                )
+            )
+        if element.tag in ("Relevance", "SuccessCriteria") and any(
+            "\n" in literal for literal in STRING_LITERAL_RE.findall(text)
+        ):
+            issues.append(
+                FxfIssue(
+                    element.sourceline,
+                    "W1022",
+                    f"{element.tag} has a line break inside a string: FXF puts "
+                    "relevance on one line, so it becomes a space and the string "
+                    "changes",
+                )
+            )
+        for value in [text, *element.attrib.values()]:
+            bad = next((c for c in value if not _in_charset(c)), None)
+            if bad is None:
+                continue
+            description = (
+                element.tag == "Description" and element.getparent() is content
+            )
+            issues.append(
+                FxfIssue(
+                    element.sourceline,
+                    "W1020" if description else "E1022",
+                    f"{element.tag} has U+{ord(bad):04X} {bad!r}, which windows-1252 "
+                    "(the FXF charset) cannot hold; it is written as '?'"
+                    + (
+                        " (HCL documents such characters as allowed only in a Description)"
+                        if description
+                        else ""
+                    ),
+                )
+            )
+            break
+    return issues
+
+
+def _in_charset(char):
+    try:
+        char.encode(FXF_CHARSET)
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def iso_to_period(iso):
-    """Turn an ISO 8601 evaluation period (`PT12H`) into FXF's H:M:S (`12:0:0`)."""
-    raise NotImplementedError
+    """Turn an ISO 8601 evaluation period (`PT12H`) into FXF's H:M:S (`12:0:0`).
+
+    Days become hours (`P1D` is `24:0:0`): the root's form for days in a site
+    FXF is not known. Returns None for anything else (years, months, "").
+    """
+    match = ISO_PERIOD_RE.match(iso.strip())
+    if not match or not any(match.groups()):
+        return None
+    days, hours, minutes, seconds = (int(g or 0) for g in match.groups())
+    total = ((days * 24 + hours) * 60 + minutes) * 60 + seconds
+    return f"{total // 3600}:{total % 3600 // 60}:{total % 60}"

@@ -190,3 +190,55 @@ def test_corpus_structure_is_clean():
             found[(issue.code, path.parent.name)] += 1
     assert checked, "the corpus folders hold no .fxf files"
     assert not found, dict(found)
+
+
+@needs_corpus
+def test_corpus_items_convert_to_schema_valid_bes():
+    """Every Fixlet, Task and Analysis in the corpus rebuilds as valid BES."""
+    from collections import Counter
+
+    from pre_commit_bigfix import fxf
+
+    found = Counter()
+    converted = 0
+    for path in corpus_files():
+        for item, ancestors in fxf.parse_fxf(path.read_bytes()).walk_items():
+            bes, issues = fxf.fxf_to_bes(item, ancestors)
+            converted += bes is not None
+            for issue in issues:
+                found[(issue.code, path.parent.name)] += 1
+    assert converted, "the corpus holds no convertible items"
+    assert not found, dict(found)
+
+
+# A repository site checkout whose gathered FXFs are in the corpus:
+# PRE_COMMIT_BIGFIX_FXF_SOURCE=<checkout>[:<checkout>]. Every corpus FXF named
+# after a first-level folder of a checkout's BesFileDir must be what
+# build_site_fxf writes for that folder, byte for byte.
+SOURCES = [
+    Path(p)
+    for p in os.environ.get("PRE_COMMIT_BIGFIX_FXF_SOURCE", "").split(os.pathsep)
+    if p
+]
+
+
+@needs_corpus
+@pytest.mark.skipif(
+    not SOURCES, reason="set PRE_COMMIT_BIGFIX_FXF_SOURCE to compare with a site repo"
+)
+def test_corpus_fxf_is_what_its_source_builds():
+    from pre_commit_bigfix import fxf
+
+    compared = []
+    for source in SOURCES:
+        for path in corpus_files():
+            try:
+                built, issues = fxf.build_site_fxf(source, path.stem)
+            except ValueError:
+                pytest.fail(f"{source} has no siteConfig.xml BesFileDir")
+            if built is None:
+                continue
+            compared.append(path.name)
+            assert not issues, [(p.name, i.code) for p, i in issues]
+            assert built == path.read_bytes(), path.name
+    assert compared, "no corpus FXF matches a folder of the source checkouts"
