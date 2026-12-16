@@ -242,3 +242,222 @@ def test_corpus_fxf_is_what_its_source_builds():
             assert not issues, [(p.name, i.code) for p, i in issues]
             assert built == path.read_bytes(), path.name
     assert compared, "no corpus FXF matches a folder of the source checkouts"
+
+
+# --- Phase 6: the hook ----------------------------------------------------------
+
+BAD = FXF_BES / "bad"
+MINIMAL = FXF_BES / "minimal.fxf"
+GROUP_RELEVANCE = EXAMPLES / "Example-Group-Relevance-Task.bes"
+BES_NAME = "7 Item - Example.bes"
+
+
+def bes_task(
+    title="Item - Example",
+    description="<P>Example.</P>",
+    relevance="exists client",
+    extra="",
+):
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<BES xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+        'xsi:noNamespaceSchemaLocation="BES.xsd">\n'
+        "<Task>\n"
+        f"<Title>{title}</Title>\n"
+        f"<Description><![CDATA[{description}]]></Description>\n"
+        f"<Relevance><![CDATA[{relevance}]]></Relevance>\n"
+        "<Source>Internal</Source>\n"
+        f"{extra}"
+        '<DefaultAction ID="Action1">\n'
+        '<ActionScript MIMEType="application/x-Fixlet-Windows-Shell">// nothing</ActionScript>\n'
+        "</DefaultAction>\n"
+        "</Task>\n"
+        "</BES>\n"
+    ).encode("utf-8")
+
+
+def minimal_with(old, new):
+    raw = MINIMAL.read_bytes()
+    assert raw.count(old) == 1, old
+    return raw.replace(old, new)
+
+
+# code -> (file name, bytes) of a minimal file the hook must report it for.
+CODE_CASES = {
+    path.name.split("-", 1)[0]: (path.name, path.read_bytes())
+    for path in sorted(BAD.glob("*.fxf"))
+}
+CODE_CASES.update(
+    {
+        "E1009": (
+            "E1009.fxf",
+            minimal_with(b"Subject: Example Item", b"Subject: Example \x81 Item"),
+        ),
+        "E1020": (BES_NAME, bes_task(title="Item\nExample")),
+        "E1021": (GROUP_RELEVANCE.name, GROUP_RELEVANCE.read_bytes()),
+        "E1022": (BES_NAME, bes_task(title="Item \u2603 Example")),
+        "E1024": (
+            "E1024.fxf",
+            minimal_with(
+                b"X-Fixlet-Category: ",
+                b"X-Fixlet-Download-Size: lots\r\nX-Fixlet-Category: ",
+            ),
+        ),
+        "E1025": (BES_NAME, bes_task(extra="<Delay>PT1H</Delay>\n")),
+        "W1020": (BES_NAME, bes_task(description="<P>\u2603</P>")),
+        "W1021": (
+            BES_NAME,
+            bes_task(
+                extra="<MIMEField><Name>x-fixlet-source</Name><Value>Wizard</Value></MIMEField>\n"
+            ),
+        ),
+        "W1022": (BES_NAME, bes_task(relevance='exists file "a\nb"')),
+    }
+)
+
+CLEAN = [
+    GOOD,
+    MINIMAL,
+    SITE / "Archive" / "Examples.fxf",
+    *sorted((SITE / "Source").rglob("*.bes")),
+    *sorted(CLIENT.glob("*.fxf")),
+]
+
+
+def write_case(tmp_path, code):
+    name, raw = CODE_CASES[code]
+    path = tmp_path / name
+    path.write_bytes(raw)
+    return str(path)
+
+
+def test_every_known_code_has_a_case():
+    assert set(CODE_CASES) == set(hook_module().KNOWN_CODES)
+
+
+def test_known_codes_cover_every_structure_code():
+    from pre_commit_bigfix import fxf
+
+    assert set(fxf.STRUCTURE_CODES) <= hook_module().KNOWN_CODES
+
+
+@pytest.mark.parametrize("code", sorted(CODE_CASES))
+def test_case_reports_its_code(tmp_path, capsys, code):
+    path = write_case(tmp_path, code)
+    status = hook_module().main([path])
+    out = capsys.readouterr().out
+    assert f"[{code}]" in out, out
+    if code.startswith("E"):
+        assert status >= 1
+    assert hook_module().main(["--strict", path]) >= 1
+
+
+@pytest.mark.parametrize("code", sorted(CODE_CASES))
+def test_disable_turns_a_code_off(tmp_path, capsys, code):
+    path = write_case(tmp_path, code)
+    hook_module().main(["--disable", code.lower(), path])
+    assert f"[{code}]" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("path", CLEAN, ids=lambda p: p.name)
+def test_clean_files_give_no_finding(capsys, path):
+    assert hook_module().main(["--strict", str(path)]) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_warnings_fail_only_under_strict(tmp_path, capsys):
+    path = write_case(tmp_path, "W1021")
+    assert hook_module().main([path]) == 0
+    assert hook_module().main(["--strict", path]) == 1
+    out = capsys.readouterr().out
+    assert ": [W1021] warning: " in out
+    assert "1 warning(s)." in out
+
+
+def test_output_names_file_line_and_code(tmp_path, capsys):
+    path = write_case(tmp_path, "E1020")
+    assert hook_module().main([path]) == 1
+    out = capsys.readouterr().out
+    assert out.startswith(f"{path}:4: [E1020] Title has a line break")
+    assert "1 issue(s)." in out
+
+
+def test_exit_status_counts_errors(tmp_path, capsys):
+    first = write_case(tmp_path, "E1020")
+    second = tmp_path / "E1024.fxf"
+    second.write_bytes(CODE_CASES["E1024"][1])
+    assert hook_module().main([first, str(second)]) == 2
+
+
+def test_round_trip_is_not_run_on_a_file_with_structure_errors(tmp_path, capsys):
+    path = write_case(tmp_path, "E1008")
+    hook_module().main([path])
+    out = capsys.readouterr().out
+    assert "[E1008]" in out
+    assert "[E1025]" not in out
+
+
+def test_skip_marker_in_bes(tmp_path, capsys):
+    path = tmp_path / BES_NAME
+    path.write_bytes(
+        bes_task(title="Item\nExample").replace(
+            b"<Task>", b"<!-- pre-commit-skip: bes-gather-check --><Task>"
+        )
+    )
+    assert hook_module().main([str(path)]) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_skip_marker_in_fxf(tmp_path, capsys):
+    path = tmp_path / "skip.fxf"
+    path.write_bytes(
+        CODE_CASES["E1024"][1].replace(
+            b"X-Fixlet-Type: Task",
+            b"X-Note: pre-commit-skip: bes-gather-check\r\nX-Fixlet-Type: Task",
+        )
+    )
+    assert hook_module().main([str(path)]) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_bes_that_is_not_xml_is_left_to_bes_schema_validate(tmp_path, capsys):
+    path = tmp_path / BES_NAME
+    path.write_bytes(b"<BES><Task>")
+    assert hook_module().main([str(path)]) == 0
+    assert (
+        "skipped, not well-formed XML (bes-schema-validate reports it)"
+        in capsys.readouterr().out
+    )
+
+
+def test_unreadable_file_is_skipped(tmp_path, capsys):
+    missing = tmp_path / "gone.fxf"
+    assert hook_module().main([str(missing)]) == 0
+    assert "skipped, could not be read" in capsys.readouterr().out
+
+
+def test_unknown_disable_code_warns(capsys):
+    hook_module().main(["--disable", "E9999", str(GOOD)])
+    assert "ignoring unknown --disable code(s): E9999" in capsys.readouterr().out
+
+
+def test_no_files_discovers_bes_and_fxf(tmp_path, capsys, monkeypatch):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / BES_NAME).write_bytes(CODE_CASES["E1020"][1])
+    (tmp_path / "sub" / "E1024.fxf").write_bytes(CODE_CASES["E1024"][1])
+    (tmp_path / "notes.txt").write_text("x")
+    monkeypatch.chdir(tmp_path)
+    assert hook_module().main([]) == 2
+    out = capsys.readouterr().out
+    assert "[E1020]" in out and "[E1024]" in out
+
+
+@pytest.mark.parametrize("path", sorted(BAD.glob("*.fxf")), ids=lambda p: p.name)
+def test_bad_fixture_reports_only_its_own_code(capsys, path):
+    hook_module().main([str(path)])
+    codes = {
+        line.split("[", 1)[1].split("]", 1)[0]
+        for line in capsys.readouterr().out.splitlines()
+        if "[" in line
+    }
+    assert codes == {path.name.split("-", 1)[0]}
