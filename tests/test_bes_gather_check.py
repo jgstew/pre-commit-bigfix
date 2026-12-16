@@ -490,3 +490,41 @@ def test_repo_runs_the_hook_on_itself():
     (hook,) = [h for h in local if h["id"] == f"{HOOK_ID}-local"]
     assert hook["entry"] == "python pre_commit_bigfix/bes_gather_check.py"
     assert hook["files"] == r"\.(bes|fxf)$"
+
+
+# --- Phase 7: documentation and release ----------------------------------------
+
+
+def readme_section():
+    text = (REPO / "README.md").read_text(encoding="utf-8")
+    assert f"### {HOOK_ID}\n" in text, "no README section for the hook"
+    return (
+        text.split(f"### {HOOK_ID}\n", 1)[1].split("\n### ", 1)[0].split("\n## ", 1)[0]
+    )
+
+
+def test_readme_lists_the_hook_in_usage():
+    text = (REPO / "README.md").read_text(encoding="utf-8")
+    usage = text.split("## Usage", 1)[1].split("\n## ", 1)[0]
+    assert f"      - id: {HOOK_ID}\n" in usage
+
+
+@pytest.mark.parametrize("code", sorted(hook_module().KNOWN_CODES))
+def test_readme_table_documents_each_code(code):
+    assert f"| `{code}` |" in readme_section()
+
+
+@pytest.mark.parametrize(
+    "rule", sorted(importlib.import_module("pre_commit_bigfix.fxf").KNOWN_LOSSY)
+)
+def test_readme_documents_each_known_loss(rule):
+    assert f"`{rule}`" in readme_section()
+
+
+def test_release_notes_announce_the_hook_for_this_version():
+    from pre_commit_bigfix import __version__
+
+    notes = (REPO / "RELEASE_NOTES.md").read_text(encoding="utf-8")
+    section = notes.split(f"## v{__version__}\n", 1)[1].split("\n## ", 1)[0]
+    assert HOOK_ID in section
+    assert "### Added" in section
