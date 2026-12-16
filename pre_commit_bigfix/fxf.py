@@ -30,8 +30,10 @@ from dataclasses import dataclass, field
 # Bytes windows-1252 leaves undefined; Python's codec raises on them.
 CP1252_UNDEFINED = frozenset(b"\x81\x8d\x8f\x90\x9d")
 
-# A header line: a name of printable characters other than ":" and space.
-HEADER_RE = re.compile(r"^([!-9;-~]+):[ \t]*(.*)$")
+# A header line: a name of printable characters other than ":", up to the first
+# colon. RFC 5322 allows no spaces in a name, but the platform writes MIMEField
+# names that have them (`Parameter Validator Tag: ...`) and gathers them fine.
+HEADER_RE = re.compile(r"^([!-9;-~](?:[ !-9;-~]*[!-9;-~])?):[ \t]*(.*)$")
 # One `; name=value` parameter of a Content-Type, the value quoted or not.
 PARAM_RE = re.compile(r';\s*([^\s;=]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^;\s]*)')
 
