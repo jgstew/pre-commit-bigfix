@@ -1324,3 +1324,296 @@ def test_property_without_evaluation_period_writes_no_period_header():
     assert second.header("X-Relevance-Evaluation-Period") is None
     back, _ = fxf.fxf_to_bes(item, ancestors)
     assert fxf.diff_normalized(back, bes) == []
+
+
+# --- Phase 5: known losses and round trips -------------------------------------------
+#
+# KNOWN_LOSSY names every difference a round trip may make without a finding.
+# Each rule has a pair that differs only in that way (silent) and a near miss
+# that differs in a similar but unexpected way (reported), so the allowlist
+# cannot swallow real changes. BES rules compare with diff_normalized; FXF rules
+# with diff_fxf_items. check_bes_round_trip and check_fxf_round_trip turn the
+# differences into E1025.
+
+
+def snowman_title(char):
+    return task(Title=f"Item {char} Example")
+
+
+def analysis_period(period):
+    return source_bes("3").replace(
+        b'EvaluationPeriod="PT6H"', f'EvaluationPeriod="{period}"'.encode()
+    )
+
+
+TASK = task()
+TASK_TITLE_AMP = task(Title="A &amp; B")
+
+BES_RULES = {
+    "layout": (
+        (
+            TASK_TITLE_AMP,
+            TASK_TITLE_AMP.replace(
+                b"<Title>A &amp; B</Title>",
+                b"<!-- c --><Title><![CDATA[A & B]]></Title>",
+            )
+            .replace(b'<?xml version="1.0" encoding="UTF-8"?>\n', b"")
+            .replace(b' xsi:noNamespaceSchemaLocation="BES.xsd"', b""),
+        ),
+        (TASK_TITLE_AMP, TASK_TITLE_AMP.replace(b"A &amp; B", b"A &amp; C")),
+    ),
+    "domain": (
+        (TASK, TASK.replace(b"<Domain>BESC</Domain>\n", b"")),
+        (
+            TASK,
+            TASK.replace(
+                b"<Domain>BESC</Domain>", b"<Domain>BESC</Domain><Delay>PT1H</Delay>"
+            ),
+        ),
+    ),
+    "empty-is-absent": (
+        (TASK, TASK.replace(b"<Source>", b"<Category></Category><Source>")),
+        (TASK, TASK.replace(b"<Source>", b"<Category>A</Category><Source>")),
+    ),
+    "line-breaks": (
+        (task(Description="a\nb"), task(Description="a b")),
+        (task(Description="a\nb"), task(Description="a  b")),
+    ),
+    "header-whitespace": (
+        (task(Title="  A", Relevance=" true "), task(Title="A", Relevance="true")),
+        (task(Title="A  B"), task(Title="A B")),
+    ),
+    "period-form": (
+        (analysis_period("PT90M"), analysis_period("PT1H30M")),
+        (analysis_period("PT90M"), analysis_period("PT1H31M")),
+    ),
+    "charset": (
+        (snowman_title("\u2603"), snowman_title("?")),
+        (snowman_title("\u00e9"), snowman_title("?")),
+    ),
+}
+
+
+def minimal_with(old, new):
+    raw = MINIMAL.read_bytes()
+    assert raw.count(old) == 1, old
+    return raw.replace(old, new)
+
+
+def swap_lines(raw, first, second):
+    return raw.replace(first + b"\r\n" + second, second + b"\r\n" + first)
+
+
+MIN = MINIMAL.read_bytes()
+
+FXF_RULES = {
+    "fxf-header-order": (
+        (
+            MIN,
+            swap_lines(
+                MIN,
+                b"X-Fixlet-Source: Internal",
+                b"X-Fixlet-Source-Release-Date: 16 Dec 2026",
+            ),
+        ),
+        (
+            MIN,
+            minimal_with(b"X-Fixlet-Source: Internal", b"X-Fixlet-Source: Internals"),
+        ),
+    ),
+    "fxf-structure": (
+        (MIN, MIN.replace(b"F7", b"Q7").replace(b"MIME-Version: 1.0\r\n", b"")),
+        (
+            MIN,
+            minimal_with(
+                b"Content-Type: application/x-Fixlet-Windows-Shell",
+                b"Content-Type: application/x-sh",
+            ),
+        ),
+    ),
+    "fxf-inherited-relevance": (
+        (
+            MIN,
+            minimal_with(
+                b"X-Relevant-When: exists client",
+                b"X-Relevant-When: true\r\nX-Relevant-When: exists client",
+            ),
+        ),
+        (
+            MIN,
+            minimal_with(
+                b"X-Relevant-When: exists client",
+                b"X-Relevant-When: exists client\r\nX-Relevant-When: true",
+            ),
+        ),
+    ),
+    "fxf-empty-is-absent": (
+        (MIN, minimal_with(b"X-Fixlet-Category: \r\n", b"")),
+        (MIN, minimal_with(b"X-Fixlet-Category: ", b"X-Fixlet-Category: A")),
+    ),
+    "fxf-date-form": (
+        (MIN, minimal_with(b"16 Dec 2026", b"12/16/2026")),
+        (MIN, minimal_with(b"16 Dec 2026", b"12/17/2026")),
+    ),
+    "fxf-period-form": (
+        (
+            (CLIENT / "Fixlet 104.fxf").read_bytes(),
+            (CLIENT / "Fixlet 104.fxf")
+            .read_bytes()
+            .replace(b"Period: 1 day", b"Period: 24:0:0"),
+        ),
+        (
+            (CLIENT / "Fixlet 104.fxf").read_bytes(),
+            (CLIENT / "Fixlet 104.fxf")
+            .read_bytes()
+            .replace(b"Period: 1 day", b"Period: 23:0:0"),
+        ),
+    ),
+    "fxf-html-markup": (
+        (
+            MIN,
+            minimal_with(b'<a href="cid:Action1">', b'<A HREF="cid:Action1">').replace(
+                b"charset=us-ascii", b"charset=windows-1252"
+            ),
+        ),
+        (MIN, minimal_with(b" to deploy this action.", b" to run this action.")),
+    ),
+    "fxf-action-xml-layout": (
+        (
+            MIN,
+            minimal_with(b'<?xml version="1.0" encoding="UTF-8"?> <Action', b"<Action"),
+        ),
+        (MIN, minimal_with(b'Option="RunToCompletion"', b'Option="OriginalRelevance"')),
+    ),
+}
+
+
+def first_item(raw):
+    return next(iter(fxf.parse_fxf(raw).walk_items()))
+
+
+def fxf_diff(first, second):
+    return fxf.diff_fxf_items(*first_item(first), *first_item(second))
+
+
+def test_every_known_loss_has_a_silent_and_a_near_miss_case():
+    assert set(fxf.KNOWN_LOSSY) == set(BES_RULES) | set(FXF_RULES)
+    assert all(text.strip() for text in fxf.KNOWN_LOSSY.values())
+
+
+@pytest.mark.parametrize("rule", sorted(BES_RULES))
+def test_bes_known_loss_is_silent(rule):
+    (first, second), _ = BES_RULES[rule]
+    assert fxf.diff_normalized(first, second) == []
+
+
+@pytest.mark.parametrize("rule", sorted(BES_RULES))
+def test_bes_near_miss_is_reported(rule):
+    _, (first, second) = BES_RULES[rule]
+    assert fxf.diff_normalized(first, second) != []
+
+
+@pytest.mark.parametrize("rule", sorted(FXF_RULES))
+def test_fxf_known_loss_is_silent(rule):
+    (first, second), _ = FXF_RULES[rule]
+    assert fxf_diff(first, second) == []
+
+
+@pytest.mark.parametrize("rule", sorted(FXF_RULES))
+def test_fxf_near_miss_is_reported(rule):
+    _, (first, second) = FXF_RULES[rule]
+    assert fxf_diff(first, second) != []
+
+
+def test_fxf_diff_paths_name_what_changed():
+    raw = minimal_with(b"X-Fixlet-Source: Internal", b"X-Fixlet-Source: Other")
+    assert fxf_diff(MIN, raw) == [("header X-Fixlet-Source", "Internal", "Other")]
+
+
+def test_fxf_diff_sees_parts_fxf_to_bes_drops():
+    """An analysis-template part fxf_to_bes cannot map is still compared."""
+    raw = (CLIENT / "Fixlet 104.fxf").read_bytes()
+    dropped = raw.replace(
+        b"application/x-bigfix-itclient-property\r\n",
+        b"application/x-bigfix-itclient-property-reference\r\n",
+    )
+    assert fxf_diff(raw, dropped) != []
+
+
+# Round trips over every clean fixture, both directions.
+
+
+@pytest.mark.parametrize("fixlet_id", ["1", "2", "3", "4"])
+def test_bes_round_trip_of_each_source_is_clean(fixlet_id):
+    path = source_by_id()[fixlet_id]
+    assert fxf.check_bes_round_trip(path.read_bytes(), path) == []
+
+
+def test_example_test_bes_round_trip_is_clean():
+    path = EXAMPLES.parent / "example-test.bes"
+    assert fxf.check_bes_round_trip(path.read_bytes(), path) == []
+
+
+def test_fxf_round_trip_of_the_golden_archive_is_clean():
+    assert fxf.check_fxf_round_trip(GOLDEN.read_bytes()) == []
+
+
+def test_fxf_round_trip_of_minimal_is_clean():
+    assert fxf.check_fxf_round_trip(MIN) == []
+
+
+@pytest.mark.parametrize("path", sorted(CLIENT.glob("*.fxf")), ids=lambda p: p.name)
+def test_client_files_are_not_round_tripped(path):
+    assert fxf.check_fxf_round_trip(path.read_bytes()) == []
+
+
+def test_e1025_bes_element_fxf_does_not_carry():
+    bes = TASK.replace(
+        b"<Domain>BESC</Domain>", b"<Domain>BESC</Domain>\n<Delay>PT1H</Delay>"
+    )
+    issues = fxf.check_bes_round_trip(bes, ITEM_PATH)
+    assert [(i.code, i.line) for i in issues] == [("E1025", 12)]
+    assert "Task[1]/Delay[1]" in issues[0].message
+    assert "'PT1H'" in issues[0].message
+
+
+def test_e1025_values_are_truncated():
+    bes = TASK.replace(
+        b"<Domain>BESC</Domain>",
+        b"<Domain>BESC</Domain><Delay>PT" + b"1" * 200 + b"H</Delay>",
+    )
+    (issue,) = fxf.check_bes_round_trip(bes, ITEM_PATH)
+    assert len(issue.message) < 250
+
+
+def test_e1025_fxf_part_lost_in_the_round_trip():
+    raw = minimal_with(
+        b"--F7--",
+        b"--F7\r\nContent-id: Extra1\r\nContent-Type: text/html\r\n\r\n<P>x</P>\r\n--F7--",
+    )
+    issues = [i for i in fxf.check_fxf_round_trip(raw) if i.code == "E1025"]
+    assert issues and all(i.line == 10 for i in issues)
+    assert any("Extra1" in i.message for i in issues)
+
+
+def test_bes_round_trip_reports_writer_findings():
+    issues = fxf.check_bes_round_trip(task(Title="A\nB"), ITEM_PATH)
+    assert [i.code for i in issues] == ["E1020"]
+
+
+def test_bes_round_trip_reports_what_the_written_fxf_breaks():
+    """A line of the action script equal to the item boundary cuts the part."""
+    issues = fxf.check_bes_round_trip(task(ActionScript="one\n--F7\ntwo"), ITEM_PATH)
+    codes = {i.code for i in issues}
+    assert "E1002" in codes
+    assert all(i.line == 3 for i in issues if i.code == "E1002")  # the <Task> line
+
+
+def test_bes_round_trip_of_group_relevance_is_e1021_only():
+    issues = fxf.check_bes_round_trip(GROUP_RELEVANCE.read_bytes(), GROUP_RELEVANCE)
+    assert [i.code for i in issues] == ["E1021"]
+
+
+def test_bes_round_trip_of_a_baseline_is_skipped():
+    bes = TASK.replace(b"<Task>", b"<Baseline>").replace(b"</Task>", b"</Baseline>")
+    assert fxf.check_bes_round_trip(bes, ITEM_PATH) == []

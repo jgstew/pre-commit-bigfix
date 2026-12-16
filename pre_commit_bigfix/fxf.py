@@ -1364,3 +1364,23 @@ def iso_to_period(iso):
     days, hours, minutes, seconds = (int(g or 0) for g in match.groups())
     total = ((days * 24 + hours) * 60 + minutes) * 60 + seconds
     return f"{total // 3600}:{total % 3600 // 60}:{total % 60}"
+
+
+# --- Round trips ------------------------------------------------------------------
+
+KNOWN_LOSSY = {}
+
+
+def diff_fxf_items(first, first_ancestors, second, second_ancestors):
+    """Return [(path, first_value, second_value)] where two FXF items differ."""
+    raise NotImplementedError
+
+
+def check_bes_round_trip(bes, path):
+    """Write BES as FXF and back; return the findings (E1020-E1025)."""
+    raise NotImplementedError
+
+
+def check_fxf_round_trip(raw):
+    """Convert each site FXF item to BES and back; return the findings."""
+    raise NotImplementedError
