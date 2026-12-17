@@ -1689,6 +1689,23 @@ def test_w210_marker_opts_out(tmp_path):
     assert "W210" not in codes(tmp_path, content)
 
 
+def test_w210_fix_strips_what_its_first_pattern_did():
+    rng = random.Random(210)
+    pieces = [" ", "\t", "\n", "\r\n", "x", "\u00a0", "\r", "  \n"]
+    for _ in range(3000):
+        src = "".join(rng.choice(pieces) for _ in range(rng.randint(0, 12)))
+        expected = re.sub(r"[ \t]+$", "", src, flags=re.MULTILINE)
+        assert checker.fix_trailing_whitespace(src)[0] == expected, src
+
+
+def test_w210_fix_is_linear_in_a_run_of_spaces():
+    """The fix's pattern was tried from each space of a run not ending a line."""
+    src = task(description="a" + " " * 40000 + "!")
+    start = time.monotonic()
+    assert checker.fix_trailing_whitespace(src) == (src, [])
+    assert time.monotonic() - start < 0.5
+
+
 # --- W212 / W213 Relevance: literal `false`, stray whitespace -------------
 
 
