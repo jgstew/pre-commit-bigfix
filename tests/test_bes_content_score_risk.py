@@ -15,6 +15,9 @@ main()'s exit codes.
 
 import base64
 import gzip
+import random
+import re
+import time
 import zlib
 from pathlib import Path
 
@@ -882,3 +885,54 @@ def test_plist_doctype_in_createfile_is_not_a_dtd():
         "<plist/>\nEOF"
     )
     assert "W929" not in codes(bes(actionscript=body))
+
+
+# --- Description tags are searched in linear time ---------------------------------
+
+# SCRIPT_RE and REMOTE_CONTENT_RE as first written
+SCRIPT_REFERENCE_RE = re.compile(
+    r"<script\b|\bjavascript:|<[^>]*\son[a-z]+\s*=", re.IGNORECASE
+)
+REMOTE_REFERENCE_RE = re.compile(
+    r"<(?:script|iframe|frame|embed|object|link)\b[^>]*\b(?:src|href|data)\s*=\s*"
+    r"[\"']?(?:https?:)?//"
+    r"|ActiveXObject|WScript\.Shell|Shell\.Application|Scripting\.FileSystemObject"
+    r"|XMLHttpRequest|\bfetch\s*\(|document\.cookie",
+    re.IGNORECASE,
+)
+TAG_PIECES = [
+    "<", "<", ">", " ", "\t", "\n", "on", "ON", "click", "load", "=", "script",
+    "SCRIPT", "javascript:", "x", "src", "href", "data", "//", "http:", "https:",
+    '"', "'", "iframe", "link", "ActiveXObject", "fetch (", "document.cookie",
+    "\u017f", "\u212a", "-", "<p ", "<a ", "<iframe ",
+]  # fmt: skip
+
+
+def _span(match):
+    return match and (match.span(), match[0])
+
+
+def test_description_tag_searches_match_their_first_patterns():
+    rng = random.Random(901)
+    for _ in range(20000):
+        text = "".join(rng.choice(TAG_PIECES) for _ in range(rng.randint(0, 16)))
+        assert _span(hook._script_match(text)) == _span(
+            SCRIPT_REFERENCE_RE.search(text)
+        ), text
+        assert _span(hook._remote_match(text)) == _span(
+            REMOTE_REFERENCE_RE.search(text)
+        ), text
+
+
+@pytest.mark.parametrize(
+    "description",
+    ["<" * 40000, "<p " * 20000, "<script " * 12000, "<!--" * 15000],
+    ids=["lt", "open-tag", "open-script", "open-comment"],
+)
+def test_unclosed_tags_in_a_description_are_scored_in_linear_time(description):
+    """W901's and W932's tag patterns tried every `<` up to the next `>`:
+    a Description of 40000 `<` took 6 s, of 80000 four times that.
+    """
+    start = time.monotonic()
+    hook.score_text(bes(description=description))
+    assert time.monotonic() - start < 1
