@@ -1,5 +1,15 @@
 # Release Notes
 
+## v2.6.1
+
+### Fixed
+
+- `bes-gather-check` now reads a file's ID from a `<ID>- Title.bes` name
+  (the form `bes-siterepo-validate-layout`'s `E809` fix writes) as well as
+  from `<ID> Title.bes`, matching that hook. Such files were written as FXF
+  with the placeholder ID 1, so a site built from them numbered and ordered
+  its items wrongly. Only the digits 0-9 count as an ID. (#71)
+
 ## v2.6.0
 
 ### Added

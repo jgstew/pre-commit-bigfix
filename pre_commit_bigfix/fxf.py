@@ -1050,7 +1050,9 @@ MONTHS = (
     "Nov",
     "Dec",
 )
-ID_PREFIX_RE = re.compile(r"^(\d+) ")
+# a numeric ID, then a space or a hyphen, as bes-siterepo-validate-layout
+# reads it: `42- Name.bes` (the form its E809 writes), `42 Name.bes`
+ID_PREFIX_RE = re.compile(r"^([0-9]+)[ -]")
 # BES.xsd's default for an ActionScript with no MIMEType ("schema-default").
 DEFAULT_SCRIPT_TYPE = "application/x-Fixlet-Windows-Shell"
 ISO_PERIOD_RE = re.compile(
@@ -1102,9 +1104,9 @@ ANALYSIS_LINK = (
 def bes_to_fxf(bes, path, folder=(), site_relevance=None):
     """Write one BES item as a site-flavour FXF; return (bytes or None, issues).
 
-    `path` is the item's file: its `<ID> ` name prefix becomes X-Fixlet-ID
-    (PLACEHOLDER_ID when there is none, which bes-siterepo-validate-layout
-    reports). `folder` names the digests from the top folder down to the
+    `path` is the item's file: its `<ID> ` or `<ID>-` name prefix becomes
+    X-Fixlet-ID (PLACEHOLDER_ID when there is none, which
+    bes-siterepo-validate-layout reports). `folder` names the digests from the top folder down to the
     item's own; by default it is just the file's directory. `site_relevance`
     (the site.xml relevance) goes on the top digest. Issue lines are lines of
     the BES file. Baselines, ComputerGroups and other non-item content give
