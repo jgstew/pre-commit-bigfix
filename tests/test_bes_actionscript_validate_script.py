@@ -1136,6 +1136,37 @@ def test_single_assignment_reports_nothing():
     assert validator.check_actionscript(body) == []
 
 
+def test_e516_names_the_first_assignment_on_the_same_branch():
+    body = "\n".join(
+        [
+            'parameter "x" = "1"',  # line 1
+            "if {a}",
+            'parameter "x" = "2"',  # line 3: another branch
+            "else",
+            'parameter "x" = "3"',  # line 5: another branch again
+            "endif",
+            'parameter "x" = "4"',  # line 7: names line 1
+            "if {b}",
+            'parameter "x" = "5"',  # line 9: a new if, a new branch
+            'parameter "x" = "6"',  # line 10: names line 9
+            "endif",
+        ]
+    )
+    issues = validator.check_actionscript(body)
+    assert [(i[0], re.search(r"line (\d+)", i[2]).group(1)) for i in issues] == [
+        (7, "1"),
+        (10, "9"),
+    ]
+
+
+def test_one_parameter_set_in_many_ifs_is_linear_time():
+    """Each assignment was compared with every earlier one of the name."""
+    body = 'if {true}\nparameter "x" = "1"\nendif\n' * 12000
+    start = time.monotonic()
+    assert "E516" not in codes(validator.check_actionscript(body))
+    assert time.monotonic() - start < 1.5
+
+
 # --- E517: parameter referenced before its assignment ---------------------------
 
 
