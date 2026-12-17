@@ -537,7 +537,6 @@ XML_DECL_VERSION_RE = re.compile(r'version\s*=\s*"([^"]*)"', re.IGNORECASE)
 # `<!DOCTYPE html>` in a CDATA Description nor a plist's DOCTYPE in an action
 # matches
 DOCTYPE_RE = bes_common.PROLOG_DOCTYPE_RE
-# trailing spaces/tabs at the end of any line (LF-normalized text)
 
 # an entity reference for a character that requires CDATA (or escaping): < > &
 # -- either the named entity or a decimal/hex numeric reference to it. A literal

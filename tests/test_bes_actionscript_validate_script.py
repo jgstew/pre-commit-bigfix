@@ -716,11 +716,11 @@ def test_e512_names_the_first_declaration_it_clashes_with(items, first_lines):
 def test_many_mirrors_of_one_download_are_linear_time():
     """Each declaration of a name was compared with every earlier one."""
     body = "\n".join(
-        ["begin prefetch block"] + [_item("a", "1")] * 8000 + ["end prefetch block"]
+        ["begin prefetch block"] + [_item("a", "1")] * 12000 + ["end prefetch block"]
     )
     start = time.monotonic()
     assert "E512" not in codes(validator.check_actionscript(body))
-    assert time.monotonic() - start < 1
+    assert time.monotonic() - start < 3  # was 10 s; now about 0.4 s
 
 
 # --- W507: __Download reference with no producer -------------------------------
@@ -1161,10 +1161,10 @@ def test_e516_names_the_first_assignment_on_the_same_branch():
 
 def test_one_parameter_set_in_many_ifs_is_linear_time():
     """Each assignment was compared with every earlier one of the name."""
-    body = 'if {true}\nparameter "x" = "1"\nendif\n' * 12000
+    body = 'if {true}\nparameter "x" = "1"\nendif\n' * 18000
     start = time.monotonic()
     assert "E516" not in codes(validator.check_actionscript(body))
-    assert time.monotonic() - start < 1.5
+    assert time.monotonic() - start < 3.5  # was 10 s; now about 0.7 s
 
 
 # --- E517: parameter referenced before its assignment ---------------------------
