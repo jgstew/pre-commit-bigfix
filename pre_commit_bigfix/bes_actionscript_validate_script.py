@@ -731,8 +731,8 @@ def _fingerprint(line):
 
     Two producer declarations of the same download name with matching
     fingerprints are the same file offered from multiple mirror URLs --
-    a common BigFix pattern -- not a real duplicate; see `_co_executable`'s
-    caller in `_check_download_names`. A line with no hash attributes at
+    a common BigFix pattern -- not a real duplicate; see `produce` in
+    `_check_download_names`. A line with no hash attributes at
     all (a `download as`, `move`/`copy`, or redirect producer) fingerprints
     to None, which never matches another None -- those stay flagged as
     before, since there is nothing here to confirm they are the same file.
@@ -743,24 +743,25 @@ def _fingerprint(line):
     return attrs or None
 
 
-def _co_executable(path_a, path_b):
-    """Return True only when two declarations are known to run together.
+def _branch_key(if_stack):
+    """The key two declarations must share to be known to run together.
 
-    Each path is a `{if_id: branch_index}` snapshot of which `if`/`elseif`/
-    `else` branch was open, for every still-open `if`, at the moment a name
-    was declared. Real BigFix content routinely guards platform-specific
-    prefetch items with a *separate* `if` per platform (Windows, then a
-    second unrelated `if` for mac, then another for Linux) rather than one
-    `if`/`elseif` chain -- and this checker has no way to know those
-    conditions are mutually exclusive. So this only calls two declarations
-    co-executable -- a real E512 duplicate -- when their paths are exactly
-    equal: both unconditional (empty path), or both reached through the
-    identical sequence of branch choices. Anything reached via a different
-    `if` (even one that looks platform-exclusive) is treated as potentially
-    mutually exclusive and left unflagged, on the same false-alarm-is-worse
-    principle W507's gating uses.
+    `if_stack` holds an [if_id, branch_index] for every still-open `if`: which
+    `if`/`elseif`/`else` branch was open at the moment a name was declared.
+    Real BigFix content routinely guards platform-specific prefetch items
+    with a *separate* `if` per platform (Windows, then a second unrelated
+    `if` for mac, then another for Linux) rather than one `if`/`elseif`
+    chain -- and this checker has no way to know those conditions are
+    mutually exclusive. So two declarations are only co-executable -- a real
+    E512 or E516 duplicate -- when their keys are equal: both unconditional
+    (empty), or both reached through the identical sequence of branch
+    choices. Anything reached via a different `if` (even one that looks
+    platform-exclusive) is treated as potentially mutually exclusive and
+    left unflagged, on the same false-alarm-is-worse principle W507's
+    gating uses. As a key, the earlier declaration on the same path is found
+    without comparing against every earlier one.
     """
-    return path_a == path_b
+    return tuple((if_id, branch) for if_id, branch in if_stack)
 
 
 def _is_extractor_run(line):
@@ -814,7 +815,7 @@ def _check_download_names(lines, first_line=1):
     with an earlier declaration of the same name (the second declaration
     would silently overwrite the first at runtime) -- declarations of the
     same name in mutually exclusive `if`/`elseif`/`else` branches (see
-    `_co_executable`) are not flagged, since only one of them ever runs.
+    `_branch_key`) are not flagged, since only one of them ever runs.
     Also returns W507 issues for a `__Download\\<name>` consumer no producer
     creates. W507 is conservative: the moment any producer's names are
     unknowable (an extract/unarchive/archive now/utility command, a
@@ -850,9 +851,6 @@ def _check_download_names(lines, first_line=1):
     if_stack = []  # each entry: [if_id, branch_index]
     next_if_id = 0
 
-    def current_path():
-        return {if_id: branch for if_id, branch in if_stack}
-
     def produce(lineno, name, fingerprint=None):
         nonlocal knowable
         if name is None or "{" in name:
@@ -863,8 +861,7 @@ def _check_download_names(lines, first_line=1):
             knowable = False
             return
         # only declarations on the same if-branch path can co-execute
-        # (_co_executable); paths are compared as keys, not one by one
-        path = tuple(sorted(current_path().items()))
+        path = _branch_key(if_stack)
         declared = producers.setdefault(name, {}).get(path)
         if declared is None:
             producers[name][path] = [(lineno, fingerprint), None]
@@ -1057,7 +1054,7 @@ def _check_parameters(lines, first_line=1):
     """Check `parameter "name" = ...` assignments and references.
 
     Returns E516 issues for a second assignment to a name that can
-    co-execute with an earlier one (the same `_co_executable` if-branch-path
+    co-execute with an earlier one (the same `_branch_key` if-branch-path
     rule E512 uses -- assignments in mutually exclusive `if`/`elseif`/`else`
     branches are not compared), since action parameters are write-once and
     the second assignment would silently overwrite the first at runtime.
@@ -1075,12 +1072,10 @@ def _check_parameters(lines, first_line=1):
     issues = []
     if_stack = []  # each entry: [if_id, branch_index], mirrors _check_download_names
     next_if_id = 0
-    declarations = {}  # lowercased name -> [(lineno, if-branch path), ...]
+    # lowercased name -> {if-branch path: lineno of its first assignment there}
+    declarations = {}
     first_assign_lineno = {}  # lowercased name -> earliest assignment lineno
     deferred_refs = []  # (lineno, name, raw_name) references seen so far
-
-    def current_path():
-        return {if_id: branch for if_id, branch in if_stack}
 
     # names an `action parameter query` prompts for: set before line 1 runs
     queried = set()
@@ -1115,27 +1110,26 @@ def _check_parameters(lines, first_line=1):
             key = name.lower()
             if key not in first_assign_lineno:
                 first_assign_lineno[key] = lineno
-            path = current_path()
-            existing = declarations.setdefault(key, [])
-            for existing_lineno, existing_path in existing:
-                if _co_executable(path, existing_path):
-                    issues.append(
+            # the first earlier assignment that can co-execute is the first
+            # on the same if-branch path
+            path = _branch_key(if_stack)
+            existing_lineno = declarations.setdefault(key, {}).setdefault(path, lineno)
+            if existing_lineno != lineno:
+                issues.append(
+                    (
+                        lineno,
+                        "E516",
                         (
-                            lineno,
-                            "E516",
-                            (
-                                f'duplicate assignment to parameter "{name}" '
-                                f"(first assigned on line {existing_lineno + first_line - 1}, "
-                                "and both can run in the same execution); "
-                                "action parameters are write-once and the "
-                                "second assignment silently overwrites the "
-                                f"first; add `{PARAMETER_MARKER}` if "
-                                "intentional"
-                            ),
-                        )
+                            f'duplicate assignment to parameter "{name}" '
+                            f"(first assigned on line {existing_lineno + first_line - 1}, "
+                            "and both can run in the same execution); "
+                            "action parameters are write-once and the "
+                            "second assignment silently overwrites the "
+                            f"first; add `{PARAMETER_MARKER}` if "
+                            "intentional"
+                        ),
                     )
-                    break
-            existing.append((lineno, path))
+                )
 
     # second pass: every `parameter "name"` reference, including inside an
     # assignment's own value (self-reference is a real ordering bug too, and
