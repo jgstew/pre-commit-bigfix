@@ -2538,6 +2538,52 @@ def test_w508_counts_names_as_the_whole_document_search_did():
         assert got == _w508_reference(bodies, document), (line, document)
 
 
+def test_name_counts_match_a_whole_document_findall():
+    rng = random.Random(5080)
+    for _ in range(3000):
+        names = rng.sample(W508_NAMES, rng.randint(1, 4))
+        document = "".join(rng.choice(W508_NOISE) for _ in range(rng.randint(0, 30)))
+        expected = {
+            name: len(
+                re.findall(
+                    r"(?<![\w-])" + re.escape(name) + r"(?![\w-])",
+                    document,
+                    re.IGNORECASE,
+                )
+            )
+            for name in names
+        }
+        got = validator._name_counts(document, names, limit=100)
+        assert got == expected, (names, document)
+
+
+@pytest.mark.parametrize(
+    "document, name, count",
+    [
+        ("a a a", "a a", 1),  # matches do not overlap
+        ("x a a a a", "a a", 2),
+        ("\u017f S s", "s", 3),  # long s
+        ("\u212a-k K", "k", 1),  # Kelvin sign: `\u212a-k` is one whole name
+        ("ab Ab aB-x", "AB", 2),
+        ("..x .x", ".x", 2),  # not a word start: searched the slow way
+    ],
+)
+def test_name_counts_examples(document, name, count):
+    assert validator._name_counts(document, [name], limit=100) == {name: count}
+
+
+def test_name_counts_search_the_slow_way_if_a_character_folds_two_ways(monkeypatch):
+    """A character matching two ASCII letters sends every name the slow way.
+
+    None does today. If one did, its runs could not be indexed by one
+    letter, so each name is searched for along the document instead.
+    """
+    monkeypatch.setattr(validator, "_ascii_letters_matching", lambda char: ("a", "b"))
+    document = "\u00e9 x X x-y"
+    assert validator._ascii_fold_table(document) is None
+    assert validator._name_counts(document, ["x"], limit=100) == {"x": 2}
+
+
 def test_w508_in_a_file_of_many_tasks_is_linear_time(tmp_path):
     """A file of many Tasks, each setting and using a parameter, is fast.
 

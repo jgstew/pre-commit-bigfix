@@ -258,9 +258,11 @@ Exit codes:
 """
 
 import argparse
+import functools
 import html
 import os
 import re
+import string
 import sys
 
 from lxml import etree
@@ -2625,7 +2627,7 @@ def _check_lone_parameters(bodies, document):
     a sibling that set it, and the substitution fails at runtime. An
     `exists parameter "X"` presence test is not counted as a reference.
     """
-    issues = []
+    references = []
     for sourceline, body in bodies:
         for index, line in enumerate(body.split("\n")):
             stripped = line.strip()
@@ -2640,22 +2642,124 @@ def _check_lone_parameters(bodies, document):
                 name = match.group(1)
                 if name.lower() in _BUILTIN_ACTION_PARAMETERS:
                     continue
-                pattern = r"(?<![\w-])" + re.escape(name) + r"(?![\w-])"
-                if len(re.findall(pattern, document, re.IGNORECASE)) != 1:
-                    continue
-                issues.append(
-                    (
-                        sourceline + index,
-                        "W508",
-                        (
-                            f'`parameter "{name}"` is never assigned, queried, or '
-                            "named anywhere else in this file, so the "
-                            "substitution fails at runtime; add "
-                            f"`{PARAMETER_MARKER}` if it is supplied from outside"
-                        ),
-                    )
-                )
-    return issues
+                references.append((sourceline + index, name))
+    # every name is counted once, in one pass over the file: searching the
+    # whole file per reference took most of an hour on a 6060-Task file
+    counts = _name_counts(document, [name for _line, name in references])
+    return [
+        (
+            lineno,
+            "W508",
+            (
+                f'`parameter "{name}"` is never assigned, queried, or '
+                "named anywhere else in this file, so the "
+                "substitution fails at runtime; add "
+                f"`{PARAMETER_MARKER}` if it is supplied from outside"
+            ),
+        )
+        for lineno, name in references
+        if counts[name] == 1
+    ]
+
+
+# a run of the characters a parameter name's boundaries are tested against
+_NAME_RUN_RE = re.compile(r"[\w-]+")
+
+
+def _name_regex(name):
+    """The whole-name, case-insensitive search W508 counts `name` with."""
+    return re.compile(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", re.IGNORECASE)
+
+
+@functools.lru_cache(maxsize=4096)
+def _ascii_letters_matching(char):
+    """The ASCII letters `char` matches ignoring case, as `re` compares them.
+
+    Not only A-Z: the long s and the Kelvin sign match s and k, and the
+    dotted and dotless i match i.
+    """
+    return tuple(
+        letter
+        for letter in string.ascii_lowercase
+        if re.fullmatch(letter, char, re.IGNORECASE)
+    )
+
+
+def _ascii_fold_table(document):
+    """Map `document`'s characters to the ASCII letter each matches, or None.
+
+    A str.translate table taking each character that matches an ASCII letter
+    ignoring case to that letter, lowercase; None if a character matches two
+    letters (then names are counted the slow way).
+    """
+    table = {code: code + 32 for code in range(ord("A"), ord("Z") + 1)}
+    for char in set(document):
+        if char.isascii():
+            continue
+        letters = _ascii_letters_matching(char)
+        if len(letters) > 1:
+            return None
+        if letters:
+            table[ord(char)] = letters[0]
+    return table
+
+
+def _name_counts(document, names, limit=2):
+    """{name: how often it occurs in `document`, counted up to `limit`}.
+
+    Each name is counted as `_name_regex(name)` finds it (whole names,
+    ignoring case, matches not overlapping). That search is run at every
+    place the name could start, not along the whole document: an ASCII name
+    starting with a word character or `-` can only match where a run of
+    such characters starts that is, ignoring case, the name's first run.
+    Every such run is found in one pass. Any other name is searched for
+    along the document, once.
+    """
+    counts = {}
+    by_lead = {}  # a name's first run, lowercase -> the names starting with it
+    table = None
+    if names:
+        table = _ascii_fold_table(document)
+    for name in set(names):
+        lead = _NAME_RUN_RE.match(name)
+        if table is None or lead is None or not name.isascii():
+            counts[name] = _count_matches(_name_regex(name).finditer(document), limit)
+        else:
+            by_lead.setdefault(lead.group().lower(), []).append(name)
+    if not by_lead:
+        return counts
+    starts = {}
+    for run in _NAME_RUN_RE.finditer(document.translate(table)):
+        if run.group() in by_lead:
+            starts.setdefault(run.group(), []).append(run.start())
+    for lead, group in by_lead.items():
+        for name in group:
+            regex = _name_regex(name)
+            counts[name] = _count_matches(
+                _matches_at(regex, document, starts.get(lead, ())), limit
+            )
+    return counts
+
+
+def _matches_at(regex, document, starts):
+    """The matches finditer would give, tried only at `starts` (ascending)."""
+    end = 0
+    for start in starts:
+        if start < end:
+            continue  # inside the last match: finditer goes on from its end
+        match = regex.match(document, start)
+        if match:
+            end = match.end()
+            yield match
+
+
+def _count_matches(matches, limit):
+    count = 0
+    for _match in matches:
+        count += 1
+        if count >= limit:
+            break
+    return count
 
 
 def _validate_bes_xml(raw):
