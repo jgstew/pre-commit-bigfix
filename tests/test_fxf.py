@@ -1281,7 +1281,12 @@ def test_success_criteria_locked_alone_writes_no_success_criteria_header():
 
 
 @pytest.mark.parametrize(
-    "description", ["  <P>Example.</P>  ", "\n      <P>Example.</P>\n   "]
+    "description",
+    [
+        "  <P>Example.</P>  ",
+        "\n      <P>Example.</P>\n   ",
+        "\n\t\t\t<P>Example.</P>\n\t\t",  # review: tabs at the ends were kept
+    ],
 )
 def test_description_is_trimmed_between_message_markers(description):
     _raw, item, _ancestors, _ = written(task(Description=description))
@@ -1563,6 +1568,27 @@ def test_included_components_relevance_is_joined_with_or():
     )
 
 
+def test_included_component_without_relevance_adds_nothing():
+    """Review: it gave `(if true then () else false)`, which is not relevance.
+
+    A choice (no root output shows one): such a component adds no term.
+    """
+    bes = baseline().replace(b'<Relevance>exists file \\"two\\"</Relevance>\n', b"")
+    assert b"exists file" not in bes
+    raw, item, _ancestors, issues = written(bes)
+    assert item.header_all("X-Relevant-When") == ["exists client"]
+    assert issues == []
+    assert fxf.validate_fxf(raw) == []
+
+
+def test_included_component_with_empty_relevance_adds_nothing():
+    bes = baseline().replace(
+        b'<Relevance>exists file \\"two\\"</Relevance>', b"<Relevance>  </Relevance>"
+    )
+    _raw, item, _ancestors, _ = written(bes)
+    assert item.header_all("X-Relevant-When") == ["exists client"]
+
+
 @pytest.mark.parametrize("included", ["false", "0"])
 def test_baseline_with_no_included_component_gains_no_relevance(included):
     _raw, item, _ancestors, _ = written(baseline(included=included))
@@ -1841,6 +1867,48 @@ def test_digest_numbers_run_across_the_site_in_folder_order(tmp_path):
     assert [d.boundary for d in digests(universal)] == ["D4D", "D5D"]
 
 
+def test_malformed_digest_xml_is_a_value_error(tmp_path):
+    """Review: an XMLSyntaxError escaped; the docstring promises ValueError."""
+    site = make_site(
+        tmp_path, {"Top/Sub/2 B.bes": task(), "Top/Sub/digest.xml": b"<Digest>"}
+    )
+    with pytest.raises(ValueError, match="digest.xml"):
+        fxf.build_site_fxf(site, "Top")
+
+
+@pytest.mark.parametrize("relevance", ["", "   "])
+def test_empty_digest_xml_relevance_writes_no_header(tmp_path, relevance):
+    """Review: an empty Relevance wrote `X-Relevant-When: ` (E1012)."""
+    site = make_site(
+        tmp_path,
+        {
+            "Top/Sub/2 B.bes": task(),
+            "Top/Sub/digest.xml": digest_xml(relevance, "PT1H"),
+        },
+    )
+    built, _issues = fxf.build_site_fxf(site, "Top")
+    sub = digests(built)[1]
+    assert sub.header_all("X-Relevant-When") == []
+    assert sub.header("X-Relevance-Evaluation-Period") == "1:0:0"
+    assert fxf.validate_fxf(built) == []
+
+
+def test_each_fxf_round_trip_adds_a_line_to_all_but_the_last_action():
+    """Pinned (review): FXF -> BES -> FXF is not stable, as a root's is not.
+
+    A root ends all but the last action part with a blank line, and its REST
+    export keeps it; written again, the part gains one more. The round-trip
+    checks stay silent ("action-script-line-break").
+    """
+    raw = fxf.bes_to_fxf(two_actions(), ITEM_PATH)[0]
+    for blank_lines in (1, 2, 3):
+        assert b"// nothing" + b"\r\n" * (blank_lines + 1) + b"--F7\r\n" in raw
+        assert fxf.check_fxf_round_trip(raw) == []
+        item, ancestors = first_item(raw)
+        bes, _ = fxf.fxf_to_bes(item, ancestors)
+        raw = fxf.bes_to_fxf(bes, ITEM_PATH, folder=("Tasks",))[0]
+
+
 def test_build_site_skips_folders_with_no_content(tmp_path):
     (tmp_path / "siteConfig.xml").write_text(
         "<SiteConfig><BesFileDir>Content</BesFileDir></SiteConfig>"
@@ -2105,6 +2173,33 @@ FXF_RULES = {
             minimal_with(
                 b"X-Relevant-When: exists client",
                 b"X-Relevant-When: exists client\r\nX-Relevant-When: true",
+            ),
+        ),
+    ),
+    # review: the BES-side rules had no FXF-side partner
+    "fxf-description-whitespace": (
+        (
+            MIN,
+            minimal_with(
+                b"Message --><P>Example.</P>", b"Message -->   <P>Example.</P>"
+            ),
+        ),
+        (
+            MIN,
+            minimal_with(b"Message --><P>Example.</P>", b"Message --><P> Example.</P>"),
+        ),
+    ),
+    "fxf-property-comments": (
+        (
+            written(analysis("true"))[0],
+            written(analysis("true"))[0].replace(
+                b"\r\n\r\ntrue\r\n--AF7--", b"\r\n\r\ntrue /* always */\r\n--AF7--"
+            ),
+        ),
+        (
+            written(analysis("true"))[0],
+            written(analysis("true"))[0].replace(
+                b"\r\n\r\ntrue\r\n--AF7--", b"\r\n\r\nfalse /* never */\r\n--AF7--"
             ),
         ),
     ),
