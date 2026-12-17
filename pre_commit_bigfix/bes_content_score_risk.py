@@ -834,25 +834,29 @@ class _Scanner:
         return found
 
     def _large_heredocs(self, start, lines):
-        """W990 for a createfile payload longer than MAX_HEREDOC_LINES."""
+        """W990 for a createfile payload longer than MAX_HEREDOC_LINES.
+
+        A payload runs to the next line that is exactly its marker, or to the
+        end. The lines are read once, last first, keeping where each text
+        next occurs, rather than scanning ahead from every `createfile`.
+        """
         found = []
-        for offset, text in enumerate(lines):
+        next_at = {}  # a line's text -> where it next occurs below this line
+        for offset in range(len(lines) - 1, -1, -1):
+            text = lines[offset]
             heredoc = HEREDOC_RE.match(text.strip())
-            if not heredoc:
-                continue
-            size = 0
-            for later in lines[offset + 1 :]:
-                if later == heredoc[1]:
-                    break
-                size += 1
-            if size > MAX_HEREDOC_LINES:
-                found.append(
-                    self.finding(
-                        start + offset,
-                        "W990",
-                        f"a {size}-line createfile payload is hard to review",
+            if heredoc:
+                size = next_at.get(heredoc[1], len(lines)) - offset - 1
+                if size > MAX_HEREDOC_LINES:
+                    found.append(
+                        self.finding(
+                            start + offset,
+                            "W990",
+                            f"a {size}-line createfile payload is hard to review",
+                        )
                     )
-                )
+            next_at[text] = offset
+        found.reverse()
         return found
 
     def _command(self, line, text):
