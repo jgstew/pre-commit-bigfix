@@ -6,6 +6,7 @@ passes; each test below writes a variant of it with one defect into a temporary
 folder, so the committed examples stay schema-valid for bes-schema-validate.
 """
 
+import os
 import re
 import shutil
 import subprocess
@@ -544,3 +545,24 @@ def test_w112_uppercase_ids(repo, capsys):
 
 def test_w112_quiet_on_lowercase(repo, capsys):
     assert run(capsys, "--strict", write(repo, catalog()))[0] == 0
+
+
+def test_file_paths_are_resolved_once_per_file(repo, capsys, monkeypatch):
+    """A catalog of many signatures resolves its own path a few times.
+
+    E102/W101 resolved the file's path (realpath: a system call per folder)
+    three times for every uniqueId it holds, 29% of the time on a catalog of
+    4000 signatures.
+    """
+    text = catalog(
+        *(signature(unique_id=SIGNATURE_ID[:-4] + "%04d" % n) for n in range(300))
+    )
+    path = write(repo, text)
+    calls = []
+    real = os.path.realpath
+    monkeypatch.setattr(
+        os.path, "realpath", lambda p, *a, **k: calls.append(p) or real(p, *a, **k)
+    )
+    rc, out, codes = run(capsys, path)
+    assert (rc, codes) == (0, []), out
+    assert len(calls) < 10
