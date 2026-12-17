@@ -1028,8 +1028,17 @@ def task(**fields):
         "MIMEName": "x-fixlet-modification-time",
         "MIMEValue": "Wed, 16 Dec 2026 12:00:00 +0000",
         "ActionScript": "// nothing",
+        # the action's Description; None leaves it out (E1026)
+        "ActionLink": "here",
     }
     values.update(fields)
+    link = values["ActionLink"]
+    action_description = (
+        ""
+        if link is None
+        else f"<Description><PreLink>Click </PreLink><Link>{link}</Link>"
+        "<PostLink> to deploy this action.</PostLink></Description>\n"
+    )
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<BES xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
@@ -1044,6 +1053,7 @@ def task(**fields):
         f"<Value>{values['MIMEValue']}</Value></MIMEField>\n"
         "<Domain>BESC</Domain>\n"
         '<DefaultAction ID="Action1">\n'
+        f"{action_description}"
         f'<ActionScript MIMEType="application/x-Fixlet-Windows-Shell"><![CDATA[{values["ActionScript"]}]]></ActionScript>\n'
         "</DefaultAction>\n"
         "</Task>\n"
@@ -1246,14 +1256,76 @@ def test_iso_periods_not_understood_give_none(iso):
     assert fxf.iso_to_period(iso) is None
 
 
-@pytest.mark.parametrize("kind", ["Baseline", "ComputerGroup"])
-def test_baselines_and_groups_are_not_written_in_v1(kind):
-    bes = (
-        task()
-        .replace(b"<Task>", f"<{kind}>".encode())
-        .replace(b"</Task>", f"</{kind}>".encode())
+def as_kind(bes, kind):
+    return bes.replace(b"<Task>", f"<{kind}>".encode()).replace(
+        b"</Task>", f"</{kind}>".encode()
     )
-    assert fxf.bes_to_fxf(bes, ITEM_PATH) == (None, [])
+
+
+def test_baselines_are_not_written_in_v1():
+    assert fxf.bes_to_fxf(as_kind(task(), "Baseline"), ITEM_PATH) == (None, [])
+
+
+def test_e1023_computer_group_is_not_written():
+    """A root's repository-site validation rejects a ComputerGroup.
+
+    Seen on a root (2026-12-17): "Object Type Not Supported", and the whole
+    site failed to sync, though the file passes BES.xsd.
+    """
+    raw, issues = fxf.bes_to_fxf(as_kind(task(), "ComputerGroup"), ITEM_PATH)
+    assert raw is None
+    assert [(i.code, i.line) for i in issues] == [("E1023", 3)]  # <ComputerGroup>
+    assert "ComputerGroup" in issues[0].message
+    assert "repository site" in issues[0].message
+
+
+def test_bes_round_trip_of_a_computer_group_is_e1023_only():
+    issues = fxf.check_bes_round_trip(as_kind(task(), "ComputerGroup"), ITEM_PATH)
+    assert [i.code for i in issues] == ["E1023"]
+
+
+def test_bes_round_trip_reports_each_computer_group_of_a_file():
+    group = as_kind(task(), "ComputerGroup").split(b"<ComputerGroup>", 1)[1]
+    group = b"<ComputerGroup>" + group.split(b"</ComputerGroup>", 1)[0]
+    bes = task().replace(b"</Task>\n", b"</Task>\n" + group + b"</ComputerGroup>\n")
+    issues = fxf.check_bes_round_trip(bes, ITEM_PATH)
+    assert "E1023" in [i.code for i in issues]
+    assert all(i.line > 3 for i in issues if i.code == "E1023")
+
+
+def test_e1026_action_without_description():
+    """A root's repository-site validation fails on it: NoSuchChildElement.
+
+    Seen on a root (2026-12-17), though BES.xsd allows it (minOccurs=0): the
+    site gathered once that action was given a Description, the only change.
+    """
+    raw, issues = fxf.bes_to_fxf(task(ActionLink=None), ITEM_PATH)
+    assert [(i.code, i.line) for i in issues] == [("E1026", 11)]  # <DefaultAction>
+    assert "Action1" in issues[0].message
+    assert "Description" in issues[0].message
+    assert raw is not None
+
+
+def test_e1026_reports_each_action_without_description():
+    second = (
+        b'<Action ID="Action2">\n'
+        b'<ActionScript MIMEType="application/x-Fixlet-Windows-Shell">// two</ActionScript>\n'
+        b"</Action>\n"
+    )
+    bes = task().replace(b"</DefaultAction>\n", b"</DefaultAction>\n" + second)
+    _raw, issues = fxf.bes_to_fxf(bes, ITEM_PATH)
+    assert [(i.code, i.line) for i in issues] == [("E1026", 15)]  # <Action>
+    assert "Action2" in issues[0].message
+
+
+def test_action_with_a_description_is_not_e1026():
+    _raw, issues = fxf.bes_to_fxf(task(), ITEM_PATH)
+    assert "E1026" not in [i.code for i in issues]
+
+
+def test_bes_round_trip_reports_e1026():
+    issues = fxf.check_bes_round_trip(task(ActionLink=None), ITEM_PATH)
+    assert "E1026" in [i.code for i in issues]
 
 
 def test_e1020_newline_in_title():
@@ -1813,7 +1885,7 @@ TASK_ELEMENT = TASK[TASK.index(b"<Task>") : TASK.index(b"</BES>")]  # lines 4-14
 
 
 def with_objects(*elements):
-    """TASK, then `elements` as more objects in the same file (line 15 on)."""
+    """TASK, then `elements` as more objects in the same file (line 16 on)."""
     return TASK.replace(b"</BES>", b"".join(elements) + b"</BES>")
 
 
@@ -1830,9 +1902,9 @@ def test_a_file_of_several_objects_is_valid():
             b"<Name>x-fixlet",
             b"<Name>a:b</Name><Value>c</Value></MIMEField>\n"
             b"<MIMEField><Name>x-fixlet",
-            [("E1025", 22), ("E1025", 22)],  # its Name and its Value
+            [("E1025", 23), ("E1025", 23)],  # its Name and its Value
         ),
-        (b"<Title>Item - Example", b"<Title>Item\nExample", [("E1020", 17)]),
+        (b"<Title>Item - Example", b"<Title>Item\nExample", [("E1020", 18)]),
     ],
 )
 def test_every_object_of_a_file_is_round_tripped(old, new, findings):

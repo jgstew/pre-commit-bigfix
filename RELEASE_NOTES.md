@@ -1,5 +1,16 @@
 # Release Notes
 
+## v2.7.0
+
+### Added
+
+- `bes-gather-check` reports two kinds of content that pass BES.xsd but
+  that a root's repository-site validation rejects. Either one fails the
+  sync of the whole site, so none of its content is gathered.
+  - `E1023`: a `ComputerGroup` ("Object Type Not Supported").
+  - `E1026`: an action (`DefaultAction` or `Action`) with no
+    `Description` ("class NoSuchChildElement").
+
 ## v2.6.2
 
 ### Changed

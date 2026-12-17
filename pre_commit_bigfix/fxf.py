@@ -673,6 +673,11 @@ def _check_action_headers(item, flavour, issues):
 # membership are not carried in a form v1 maps back, so those give (None, []).
 CONVERTED_TYPES = frozenset({"Fixlet", "Task", "Analysis"})
 
+# BES objects that pass BES.xsd but that a root's repository-site validation
+# rejects, failing the whole site's sync (seen on a root, 2026-12-17:
+# "Object Type Not Supported"). A Baseline and an Analysis gathered.
+REPO_SITE_UNSUPPORTED_TYPES = frozenset({"ComputerGroup"})
+
 # FXF headers that become one BES element each, in BES.xsd order after
 # Relevance. Every other item header (bar those in STRUCTURAL_HEADERS) becomes
 # a MIMEField, keeping its name as written.
@@ -1109,8 +1114,9 @@ def bes_to_fxf(bes, path, folder=(), site_relevance=None):
     bes-siterepo-validate-layout reports). `folder` names the digests from the top folder down to the
     item's own; by default it is just the file's directory. `site_relevance`
     (the site.xml relevance) goes on the top digest. Issue lines are lines of
-    the BES file. Baselines, ComputerGroups and other non-item content give
-    (None, []); GroupRelevance gives (None, [E1021]). Of a file that holds
+    the BES file. Baselines and other non-item content give (None, []); a
+    ComputerGroup gives (None, [E1023]) and GroupRelevance (None, [E1021]),
+    as a root's repository-site validation rejects both. Of a file that holds
     several objects, the first is written: how a root numbers the others is
     not known (check_bes_round_trip checks each).
     """
@@ -1235,6 +1241,17 @@ def _item_lines(bes, path):
 
 def _object_lines(content, path):
     """Lines of one item message; (None, issues) for content v1 does not write."""
+    if content is not None and content.tag in REPO_SITE_UNSUPPORTED_TYPES:
+        return None, [
+            FxfIssue(
+                content.sourceline,
+                "E1023",
+                f"{content.tag} cannot be published to a repository site: the "
+                "root's site validation rejects it (\"Object Type Not "
+                'Supported") and the whole site fails to sync, though BES.xsd '
+                "allows it; create it another way (the Console or the REST API)",
+            )
+        ]
     if content is None or content.tag not in CONVERTED_TYPES:
         return None, []
     group = content.find("GroupRelevance")
@@ -1403,8 +1420,23 @@ def _attr(value):
 
 
 def _writer_issues(content):
-    """E1020-E1022, W1020-W1022: what writing `content` as FXF loses."""
+    """E1020-E1022, E1026, W1020-W1022: what writing `content` as FXF loses."""
     issues = []
+    for action in content:
+        if (
+            action.tag in ("DefaultAction", "Action")
+            and action.find("Description") is None
+        ):
+            issues.append(
+                FxfIssue(
+                    action.sourceline,
+                    "E1026",
+                    f"{action.tag} {action.get('ID')} has no Description: the "
+                    "root's repository-site validation fails on it (\"class "
+                    'NoSuchChildElement") and the whole site fails to sync, '
+                    "though BES.xsd allows it; give it a Description",
+                )
+            )
     for mime in content.findall("MIMEField"):
         name = mime.findtext("Name") or ""
         if name.lower() in ITEM_HEADERS:
