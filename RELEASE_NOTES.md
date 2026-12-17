@@ -1,5 +1,27 @@
 # Release Notes
 
+## Unreleased
+
+### Changed
+
+- Several checks no longer slow down sharply on large or unusual input.
+  Findings, codes and auto-fixes are unchanged.
+  - `bes-actionscript-validate-script` counts parameter names once per file
+    for `W508`. A file of many tasks that use parameters took time growing
+    with the square of its size (2000 such tasks: 185 s, now 0.35 s). Many
+    parameter references on one line, many mirrors of one download (`E512`)
+    and one parameter set in many `if` branches (`E516`) are linear too.
+  - `bes-conventions-check` reads ActionScript close tags (`W205`, `E215`)
+    and trailing whitespace (the `W210` fix) in linear time, so a long run
+    of spaces or blank lines before a close tag no longer stalls it, and it
+    unwraps deeply parenthesized relevance (`E212`, `W212`) in one pass.
+  - `bes-content-score-risk` searches Descriptions for script and remote
+    content (`W901`, `W903`, `W932`) and measures `createfile` payloads
+    (`W990`) in linear time; unclosed `<` tags or `createfile` blocks no
+    longer make it quadratic.
+  - `bes-signature-lint` resolves each file's path once rather than once
+    per signature.
+
 ## v2.6.1
 
 ### Fixed
