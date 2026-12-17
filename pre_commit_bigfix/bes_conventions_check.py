@@ -538,7 +538,6 @@ XML_DECL_VERSION_RE = re.compile(r'version\s*=\s*"([^"]*)"', re.IGNORECASE)
 # matches
 DOCTYPE_RE = bes_common.PROLOG_DOCTYPE_RE
 # trailing spaces/tabs at the end of any line (LF-normalized text)
-TRAILING_WS_RE = re.compile(r"[ \t]+$", re.MULTILINE)
 
 # an entity reference for a character that requires CDATA (or escaping): < > &
 # -- either the named entity or a decimal/hex numeric reference to it. A literal
@@ -3212,16 +3211,21 @@ def fix_xml_declaration(src):
 
 
 def fix_trailing_whitespace(src):
-    """W210: strip trailing spaces/tabs from every line."""
-    new_src = TRAILING_WS_RE.sub("", src)
-    if new_src == src:
-        return src, []
+    """W210: strip trailing spaces/tabs from every line.
+
+    Line by line, not with [ \\t]+$ (MULTILINE), which is tried from every
+    space of a run that does not end its line.
+    """
+    lines = src.split("\n")
+    stripped = [line.rstrip(" \t") for line in lines]
     fixed = [
         (lineno, "W210", "stripped trailing whitespace")
-        for lineno, line in enumerate(src.split("\n"), start=1)
-        if line != line.rstrip(" \t")
+        for lineno, (line, new_line) in enumerate(zip(lines, stripped), start=1)
+        if line != new_line
     ]
-    return new_src, fixed
+    if not fixed:
+        return src, []
+    return "\n".join(stripped), fixed
 
 
 # --------------------------------------------------------------------------
