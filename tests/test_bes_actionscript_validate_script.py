@@ -687,6 +687,42 @@ def test_move_to_a_top_level_download_name_twice_is_still_e512():
     assert codes(validator.check_actionscript(body)) == ["E512"]
 
 
+def _item(name, sha1):
+    return f"add prefetch item name={name} sha1={sha1 * 40} size=1 url=http://e/{name}"
+
+
+@pytest.mark.parametrize(
+    "items, first_lines",
+    [
+        # items start on line 2; each duplicate names the first earlier one
+        # whose hash differs (a mirror, with the same hash, is skipped)
+        (["a1", "a1", "a2", "a1", "a3"], [2, 4, 2]),
+        (["a2", "a2", "a2", "a1"], [2]),
+        (["a1", "a2", "a2", "a1"], [2, 2, 3]),
+        (["a1", "b1", "a2", "b1"], [2]),  # another name
+    ],
+)
+def test_e512_names_the_first_declaration_it_clashes_with(items, first_lines):
+    body = "\n".join(
+        ["begin prefetch block"]
+        + [_item(item[0], item[1]) for item in items]
+        + ["end prefetch block"]
+    )
+    issues = [i for i in validator.check_actionscript(body) if i[1] == "E512"]
+    lines = [int(re.search(r"line (\d+)", i[2]).group(1)) for i in issues]
+    assert lines == first_lines
+
+
+def test_many_mirrors_of_one_download_are_linear_time():
+    """Each declaration of a name was compared with every earlier one."""
+    body = "\n".join(
+        ["begin prefetch block"] + [_item("a", "1")] * 8000 + ["end prefetch block"]
+    )
+    start = time.monotonic()
+    assert "E512" not in codes(validator.check_actionscript(body))
+    assert time.monotonic() - start < 1
+
+
 # --- W507: __Download reference with no producer -------------------------------
 
 
