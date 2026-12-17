@@ -239,7 +239,9 @@ def test_corpus_fxf_is_what_its_source_builds():
             if built is None:
                 continue
             compared.append(path.name)
-            assert not issues, [(p.name, i.code) for p, i in issues]
+            # a warned item still gathers (a root wrote one with W1022)
+            errors = [(p.name, i.code) for p, i in issues if i.code.startswith("E")]
+            assert not errors, errors
             assert built == path.read_bytes(), path.name
     assert compared, "no corpus FXF matches a folder of the source checkouts"
 
