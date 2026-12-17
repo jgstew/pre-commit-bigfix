@@ -226,9 +226,10 @@ def _build_index(passed_roots, root_cache):
     index = {}
     seen = set()
     for path in list(passed_roots) + others:
-        if _same_file_key(path) in seen:
+        key = _same_file_key(path)
+        if key in seen:
             continue
-        seen.add(_same_file_key(path))
+        seen.add(key)
         root = passed_roots.get(path)
         if root is None:
             root = _parse(path)
@@ -457,11 +458,20 @@ def lint_file(path, src, root, index, max_chars, head_ids):
         sig_spans = [m.span() for m in tags]
     sw_line_of = {id(el): line for el, line in zip(software_elements, sw_lines)}
 
+    # each path is resolved once (realpath is a system call per folder), not
+    # once per uniqueId that uses it
+    keys = {}
+
+    def same_file_key(use_path):
+        if use_path not in keys:
+            keys[use_path] = _same_file_key(use_path)
+        return keys[use_path]
+
     def collisions(kind, unique_id):
         uses = index.get((kind, unique_id.lower()), [])
-        here = _same_file_key(path)
-        others = [use for use in uses if _same_file_key(use[0]) != here]
-        twice_here = sum(1 for use in uses if _same_file_key(use[0]) == here) > 1
+        here = same_file_key(path)
+        others = [use for use in uses if same_file_key(use[0]) != here]
+        twice_here = sum(1 for use in uses if same_file_key(use[0]) == here) > 1
         return others, twice_here
 
     for software, line in zip(software_elements, sw_lines):

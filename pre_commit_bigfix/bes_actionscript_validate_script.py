@@ -258,9 +258,11 @@ Exit codes:
 """
 
 import argparse
+import functools
 import html
 import os
 import re
+import string
 import sys
 
 from lxml import etree
@@ -525,6 +527,8 @@ _ACTION_PARAMETER_QUERY_NAME_RE = re.compile(
 # "name"` reference: testing whether the parameter was supplied from outside
 # the script, not reading its value
 _EXISTS_BEFORE_RE = re.compile(r"\bexists\s*\(?\s*$", re.IGNORECASE)
+# its last word, which _exists_before matches at the end of the text
+_EXISTS_WORD_RE = re.compile(r"\bexists", re.IGNORECASE)
 _PARAMETER_RE = re.compile(r"^parameter\b", re.IGNORECASE)
 # a `parameter "name" = ...` assignment; the value is everything after `=`
 _PARAMETER_ASSIGN_RE = re.compile(r'^parameter\s+"([^"]+)"\s*=', re.IGNORECASE)
@@ -727,8 +731,8 @@ def _fingerprint(line):
 
     Two producer declarations of the same download name with matching
     fingerprints are the same file offered from multiple mirror URLs --
-    a common BigFix pattern -- not a real duplicate; see `_co_executable`'s
-    caller in `_check_download_names`. A line with no hash attributes at
+    a common BigFix pattern -- not a real duplicate; see `produce` in
+    `_check_download_names`. A line with no hash attributes at
     all (a `download as`, `move`/`copy`, or redirect producer) fingerprints
     to None, which never matches another None -- those stay flagged as
     before, since there is nothing here to confirm they are the same file.
@@ -739,24 +743,25 @@ def _fingerprint(line):
     return attrs or None
 
 
-def _co_executable(path_a, path_b):
-    """Return True only when two declarations are known to run together.
+def _branch_key(if_stack):
+    """The key two declarations must share to be known to run together.
 
-    Each path is a `{if_id: branch_index}` snapshot of which `if`/`elseif`/
-    `else` branch was open, for every still-open `if`, at the moment a name
-    was declared. Real BigFix content routinely guards platform-specific
-    prefetch items with a *separate* `if` per platform (Windows, then a
-    second unrelated `if` for mac, then another for Linux) rather than one
-    `if`/`elseif` chain -- and this checker has no way to know those
-    conditions are mutually exclusive. So this only calls two declarations
-    co-executable -- a real E512 duplicate -- when their paths are exactly
-    equal: both unconditional (empty path), or both reached through the
-    identical sequence of branch choices. Anything reached via a different
-    `if` (even one that looks platform-exclusive) is treated as potentially
-    mutually exclusive and left unflagged, on the same false-alarm-is-worse
-    principle W507's gating uses.
+    `if_stack` holds an [if_id, branch_index] for every still-open `if`: which
+    `if`/`elseif`/`else` branch was open at the moment a name was declared.
+    Real BigFix content routinely guards platform-specific prefetch items
+    with a *separate* `if` per platform (Windows, then a second unrelated
+    `if` for mac, then another for Linux) rather than one `if`/`elseif`
+    chain -- and this checker has no way to know those conditions are
+    mutually exclusive. So two declarations are only co-executable -- a real
+    E512 or E516 duplicate -- when their keys are equal: both unconditional
+    (empty), or both reached through the identical sequence of branch
+    choices. Anything reached via a different `if` (even one that looks
+    platform-exclusive) is treated as potentially mutually exclusive and
+    left unflagged, on the same false-alarm-is-worse principle W507's
+    gating uses. As a key, the earlier declaration on the same path is found
+    without comparing against every earlier one.
     """
-    return path_a == path_b
+    return tuple((if_id, branch) for if_id, branch in if_stack)
 
 
 def _is_extractor_run(line):
@@ -810,7 +815,7 @@ def _check_download_names(lines, first_line=1):
     with an earlier declaration of the same name (the second declaration
     would silently overwrite the first at runtime) -- declarations of the
     same name in mutually exclusive `if`/`elseif`/`else` branches (see
-    `_co_executable`) are not flagged, since only one of them ever runs.
+    `_branch_key`) are not flagged, since only one of them ever runs.
     Also returns W507 issues for a `__Download\\<name>` consumer no producer
     creates. W507 is conservative: the moment any producer's names are
     unknowable (an extract/unarchive/archive now/utility command, a
@@ -837,14 +842,14 @@ def _check_download_names(lines, first_line=1):
     E512 duplicate.
     """
     issues = []
-    producers = {}  # lowercased name -> [(lineno, if-branch path, fingerprint), ...]
+    # lowercased name -> {if-branch path: [first declaration, first whose
+    # fingerprint differs from it]}, each (lineno, fingerprint): a new
+    # declaration can only clash with one of those two (see produce)
+    producers = {}
     directories = set()  # lowercased __Download subdirectories copy/move fill
     knowable = True
     if_stack = []  # each entry: [if_id, branch_index]
     next_if_id = 0
-
-    def current_path():
-        return {if_id: branch for if_id, branch in if_stack}
 
     def produce(lineno, name, fingerprint=None):
         nonlocal knowable
@@ -855,31 +860,38 @@ def _check_download_names(lines, first_line=1):
         if not name:
             knowable = False
             return
-        path = current_path()
-        declarations = producers.setdefault(name, [])
-        for existing_lineno, existing_path, existing_fingerprint in declarations:
-            if not _co_executable(path, existing_path):
-                continue
-            if fingerprint is not None and fingerprint == existing_fingerprint:
-                # same name, same sha1/sha256/size -- mirror URLs for the
-                # identical file, not a real duplicate; whichever download
-                # succeeds satisfies both
-                continue
-            issues.append(
+        # only declarations on the same if-branch path can co-execute
+        path = _branch_key(if_stack)
+        declared = producers.setdefault(name, {}).get(path)
+        if declared is None:
+            producers[name][path] = [(lineno, fingerprint), None]
+            return
+        first, differing = declared
+        # the earlier declaration this clashes with is the first that is not
+        # the same file: same name and sha1/sha256/size is a mirror URL for
+        # the identical file, not a real duplicate, as whichever download
+        # succeeds satisfies both. With no fingerprint that is the first;
+        # with the first's, the first that differs from it
+        clash = (
+            differing if fingerprint is not None and fingerprint == first[1] else first
+        )
+        if differing is None and fingerprint != first[1]:
+            declared[1] = (lineno, fingerprint)
+        if clash is None:
+            return
+        issues.append(
+            (
+                lineno,
+                "E512",
                 (
-                    lineno,
-                    "E512",
-                    (
-                        f'duplicate download name "{name}" (first '
-                        f"declared on line {existing_lineno + first_line - 1}, and both "
-                        "can run in the same execution); the second "
-                        "declaration silently overwrites the first; add "
-                        f"`{DOWNLOAD_MARKER}` if intentional"
-                    ),
-                )
+                    f'duplicate download name "{name}" (first '
+                    f"declared on line {clash[0] + first_line - 1}, and both "
+                    "can run in the same execution); the second "
+                    "declaration silently overwrites the first; add "
+                    f"`{DOWNLOAD_MARKER}` if intentional"
+                ),
             )
-            break
-        declarations.append((lineno, path, fingerprint))
+        )
 
     for index, raw_line in enumerate(lines):
         lineno = index + 1
@@ -1018,11 +1030,31 @@ def _check_download_names(lines, first_line=1):
     return issues
 
 
+def _exists_before(text, end):
+    """Whether _EXISTS_BEFORE_RE finds `exists (` ending `text[:end]`.
+
+    It is read back from `end` (whitespace, one `(`, whitespace, then the
+    word) rather than searched for along the text: every reference on a
+    line searching all of the line before it is quadratic in references.
+    """
+    end = _skip_space_back(text, end)
+    if end and text[end - 1] == "(":
+        end = _skip_space_back(text, end - 1)
+    return end >= 6 and bool(_EXISTS_WORD_RE.match(text, end - 6, end))
+
+
+def _skip_space_back(text, end):
+    """Move `end` back over the whitespace (what `\\s` matches) before it."""
+    while end and text[end - 1].isspace():
+        end -= 1
+    return end
+
+
 def _check_parameters(lines, first_line=1):
     """Check `parameter "name" = ...` assignments and references.
 
     Returns E516 issues for a second assignment to a name that can
-    co-execute with an earlier one (the same `_co_executable` if-branch-path
+    co-execute with an earlier one (the same `_branch_key` if-branch-path
     rule E512 uses -- assignments in mutually exclusive `if`/`elseif`/`else`
     branches are not compared), since action parameters are write-once and
     the second assignment would silently overwrite the first at runtime.
@@ -1040,12 +1072,10 @@ def _check_parameters(lines, first_line=1):
     issues = []
     if_stack = []  # each entry: [if_id, branch_index], mirrors _check_download_names
     next_if_id = 0
-    declarations = {}  # lowercased name -> [(lineno, if-branch path), ...]
+    # lowercased name -> {if-branch path: lineno of its first assignment there}
+    declarations = {}
     first_assign_lineno = {}  # lowercased name -> earliest assignment lineno
     deferred_refs = []  # (lineno, name, raw_name) references seen so far
-
-    def current_path():
-        return {if_id: branch for if_id, branch in if_stack}
 
     # names an `action parameter query` prompts for: set before line 1 runs
     queried = set()
@@ -1080,27 +1110,26 @@ def _check_parameters(lines, first_line=1):
             key = name.lower()
             if key not in first_assign_lineno:
                 first_assign_lineno[key] = lineno
-            path = current_path()
-            existing = declarations.setdefault(key, [])
-            for existing_lineno, existing_path in existing:
-                if _co_executable(path, existing_path):
-                    issues.append(
+            # the first earlier assignment that can co-execute is the first
+            # on the same if-branch path
+            path = _branch_key(if_stack)
+            existing_lineno = declarations.setdefault(key, {}).setdefault(path, lineno)
+            if existing_lineno != lineno:
+                issues.append(
+                    (
+                        lineno,
+                        "E516",
                         (
-                            lineno,
-                            "E516",
-                            (
-                                f'duplicate assignment to parameter "{name}" '
-                                f"(first assigned on line {existing_lineno + first_line - 1}, "
-                                "and both can run in the same execution); "
-                                "action parameters are write-once and the "
-                                "second assignment silently overwrites the "
-                                f"first; add `{PARAMETER_MARKER}` if "
-                                "intentional"
-                            ),
-                        )
+                            f'duplicate assignment to parameter "{name}" '
+                            f"(first assigned on line {existing_lineno + first_line - 1}, "
+                            "and both can run in the same execution); "
+                            "action parameters are write-once and the "
+                            "second assignment silently overwrites the "
+                            f"first; add `{PARAMETER_MARKER}` if "
+                            "intentional"
+                        ),
                     )
-                    break
-            existing.append((lineno, path))
+                )
 
     # second pass: every `parameter "name"` reference, including inside an
     # assignment's own value (self-reference is a real ordering bug too, and
@@ -1113,7 +1142,7 @@ def _check_parameters(lines, first_line=1):
         assign_match = _PARAMETER_ASSIGN_RE.match(stripped)
         scan_from = assign_match.end() if assign_match else 0
         for match in _PARAMETER_REF_RE.finditer(stripped, scan_from):
-            if _EXISTS_BEFORE_RE.search(stripped[: match.start()]):
+            if _exists_before(stripped, match.start()):
                 continue  # `exists parameter "x"`: a presence test, not a read
             deferred_refs.append((lineno, match.group(1)))
 
@@ -2625,7 +2654,7 @@ def _check_lone_parameters(bodies, document):
     a sibling that set it, and the substitution fails at runtime. An
     `exists parameter "X"` presence test is not counted as a reference.
     """
-    issues = []
+    references = []
     for sourceline, body in bodies:
         for index, line in enumerate(body.split("\n")):
             stripped = line.strip()
@@ -2635,27 +2664,129 @@ def _check_lone_parameters(bodies, document):
             for match in _PARAMETER_REF_RE.finditer(
                 stripped, assign.end() if assign else 0
             ):
-                if _EXISTS_BEFORE_RE.search(stripped[: match.start()]):
+                if _exists_before(stripped, match.start()):
                     continue
                 name = match.group(1)
                 if name.lower() in _BUILTIN_ACTION_PARAMETERS:
                     continue
-                pattern = r"(?<![\w-])" + re.escape(name) + r"(?![\w-])"
-                if len(re.findall(pattern, document, re.IGNORECASE)) != 1:
-                    continue
-                issues.append(
-                    (
-                        sourceline + index,
-                        "W508",
-                        (
-                            f'`parameter "{name}"` is never assigned, queried, or '
-                            "named anywhere else in this file, so the "
-                            "substitution fails at runtime; add "
-                            f"`{PARAMETER_MARKER}` if it is supplied from outside"
-                        ),
-                    )
-                )
-    return issues
+                references.append((sourceline + index, name))
+    # every name is counted once, in one pass over the file: searching the
+    # whole file per reference took most of an hour on a 6060-Task file
+    counts = _name_counts(document, [name for _line, name in references])
+    return [
+        (
+            lineno,
+            "W508",
+            (
+                f'`parameter "{name}"` is never assigned, queried, or '
+                "named anywhere else in this file, so the "
+                "substitution fails at runtime; add "
+                f"`{PARAMETER_MARKER}` if it is supplied from outside"
+            ),
+        )
+        for lineno, name in references
+        if counts[name] == 1
+    ]
+
+
+# a run of the characters a parameter name's boundaries are tested against
+_NAME_RUN_RE = re.compile(r"[\w-]+")
+
+
+def _name_regex(name):
+    """The whole-name, case-insensitive search W508 counts `name` with."""
+    return re.compile(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", re.IGNORECASE)
+
+
+@functools.lru_cache(maxsize=4096)
+def _ascii_letters_matching(char):
+    """The ASCII letters `char` matches ignoring case, as `re` compares them.
+
+    Not only A-Z: the long s and the Kelvin sign match s and k, and the
+    dotted and dotless i match i.
+    """
+    return tuple(
+        letter
+        for letter in string.ascii_lowercase
+        if re.fullmatch(letter, char, re.IGNORECASE)
+    )
+
+
+def _ascii_fold_table(document):
+    """Map `document`'s characters to the ASCII letter each matches, or None.
+
+    A str.translate table taking each character that matches an ASCII letter
+    ignoring case to that letter, lowercase; None if a character matches two
+    letters (then names are counted the slow way).
+    """
+    table = {code: code + 32 for code in range(ord("A"), ord("Z") + 1)}
+    for char in set(document):
+        if char.isascii():
+            continue
+        letters = _ascii_letters_matching(char)
+        if len(letters) > 1:
+            return None
+        if letters:
+            table[ord(char)] = letters[0]
+    return table
+
+
+def _name_counts(document, names, limit=2):
+    """{name: how often it occurs in `document`, counted up to `limit`}.
+
+    Each name is counted as `_name_regex(name)` finds it (whole names,
+    ignoring case, matches not overlapping). That search is run at every
+    place the name could start, not along the whole document: an ASCII name
+    starting with a word character or `-` can only match where a run of
+    such characters starts that is, ignoring case, the name's first run.
+    Every such run is found in one pass. Any other name is searched for
+    along the document, once.
+    """
+    counts = {}
+    by_lead = {}  # a name's first run, lowercase -> the names starting with it
+    table = None
+    if names:
+        table = _ascii_fold_table(document)
+    for name in set(names):
+        lead = _NAME_RUN_RE.match(name)
+        if table is None or lead is None or not name.isascii():
+            counts[name] = _count_matches(_name_regex(name).finditer(document), limit)
+        else:
+            by_lead.setdefault(lead.group().lower(), []).append(name)
+    if not by_lead:
+        return counts
+    starts = {}
+    for run in _NAME_RUN_RE.finditer(document.translate(table)):
+        if run.group() in by_lead:
+            starts.setdefault(run.group(), []).append(run.start())
+    for lead, group in by_lead.items():
+        for name in group:
+            regex = _name_regex(name)
+            counts[name] = _count_matches(
+                _matches_at(regex, document, starts.get(lead, ())), limit
+            )
+    return counts
+
+
+def _matches_at(regex, document, starts):
+    """The matches finditer would give, tried only at `starts` (ascending)."""
+    end = 0
+    for start in starts:
+        if start < end:
+            continue  # inside the last match: finditer goes on from its end
+        match = regex.match(document, start)
+        if match:
+            end = match.end()
+            yield match
+
+
+def _count_matches(matches, limit):
+    count = 0
+    for _match in matches:
+        count += 1
+        if count >= limit:
+            break
+    return count
 
 
 def _validate_bes_xml(raw):

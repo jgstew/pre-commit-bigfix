@@ -17,6 +17,10 @@ file checking, createfile-heredoc masking, the skip/opt-out markers,
 exit codes.
 """
 
+import random
+import re
+import time
+
 import pytest
 from lxml import etree
 
@@ -683,6 +687,42 @@ def test_move_to_a_top_level_download_name_twice_is_still_e512():
     assert codes(validator.check_actionscript(body)) == ["E512"]
 
 
+def _item(name, sha1):
+    return f"add prefetch item name={name} sha1={sha1 * 40} size=1 url=http://e/{name}"
+
+
+@pytest.mark.parametrize(
+    "items, first_lines",
+    [
+        # items start on line 2; each duplicate names the first earlier one
+        # whose hash differs (a mirror, with the same hash, is skipped)
+        (["a1", "a1", "a2", "a1", "a3"], [2, 4, 2]),
+        (["a2", "a2", "a2", "a1"], [2]),
+        (["a1", "a2", "a2", "a1"], [2, 2, 3]),
+        (["a1", "b1", "a2", "b1"], [2]),  # another name
+    ],
+)
+def test_e512_names_the_first_declaration_it_clashes_with(items, first_lines):
+    body = "\n".join(
+        ["begin prefetch block"]
+        + [_item(item[0], item[1]) for item in items]
+        + ["end prefetch block"]
+    )
+    issues = [i for i in validator.check_actionscript(body) if i[1] == "E512"]
+    lines = [int(re.search(r"line (\d+)", i[2]).group(1)) for i in issues]
+    assert lines == first_lines
+
+
+def test_many_mirrors_of_one_download_are_linear_time():
+    """Each declaration of a name was compared with every earlier one."""
+    body = "\n".join(
+        ["begin prefetch block"] + [_item("a", "1")] * 12000 + ["end prefetch block"]
+    )
+    start = time.monotonic()
+    assert "E512" not in codes(validator.check_actionscript(body))
+    assert time.monotonic() - start < 3  # was 10 s; now about 0.4 s
+
+
 # --- W507: __Download reference with no producer -------------------------------
 
 
@@ -1094,6 +1134,37 @@ def test_parameter_reassignment_in_same_branch_is_e516():
 def test_single_assignment_reports_nothing():
     body = 'parameter "a" = "1"\nwait cmd /c echo {parameter "a"}'
     assert validator.check_actionscript(body) == []
+
+
+def test_e516_names_the_first_assignment_on_the_same_branch():
+    body = "\n".join(
+        [
+            'parameter "x" = "1"',  # line 1
+            "if {a}",
+            'parameter "x" = "2"',  # line 3: another branch
+            "else",
+            'parameter "x" = "3"',  # line 5: another branch again
+            "endif",
+            'parameter "x" = "4"',  # line 7: names line 1
+            "if {b}",
+            'parameter "x" = "5"',  # line 9: a new if, a new branch
+            'parameter "x" = "6"',  # line 10: names line 9
+            "endif",
+        ]
+    )
+    issues = validator.check_actionscript(body)
+    assert [(i[0], re.search(r"line (\d+)", i[2]).group(1)) for i in issues] == [
+        (7, "1"),
+        (10, "9"),
+    ]
+
+
+def test_one_parameter_set_in_many_ifs_is_linear_time():
+    """Each assignment was compared with every earlier one of the name."""
+    body = 'if {true}\nparameter "x" = "1"\nendif\n' * 18000
+    start = time.monotonic()
+    assert "E516" not in codes(validator.check_actionscript(body))
+    assert time.monotonic() - start < 3.5  # was 10 s; now about 0.7 s
 
 
 # --- E517: parameter referenced before its assignment ---------------------------
@@ -2465,6 +2536,166 @@ def test_parameter_marker_silences_w508(tmp_path):
         'wait echo {parameter "JREFolder"}', marker=validator.PARAMETER_MARKER
     )
     assert issues_for(tmp_path, content) == []
+
+
+def _w508_reference(bodies, document):
+    """W508 as first written: each reference searches the whole document."""
+    issues = []
+    for sourceline, body in bodies:
+        for index, line in enumerate(body.split("\n")):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("//"):
+                continue
+            assign = validator._PARAMETER_ASSIGN_RE.match(stripped)
+            start = assign.end() if assign else 0
+            for match in validator._PARAMETER_REF_RE.finditer(stripped, start):
+                if validator._EXISTS_BEFORE_RE.search(stripped[: match.start()]):
+                    continue
+                name = match.group(1)
+                if name.lower() in validator._BUILTIN_ACTION_PARAMETERS:
+                    continue
+                pattern = r"(?<![\w-])" + re.escape(name) + r"(?![\w-])"
+                if len(re.findall(pattern, document, re.IGNORECASE)) == 1:
+                    issues.append((sourceline + index, name))
+    return issues
+
+
+# names and text where a case-insensitive, whole-name count is easy to get
+# wrong: case, long s and Kelvin sign (which match s and k ignoring case),
+# dotted and dotless i, names inside longer words or hyphenated ones, names
+# that overlap themselves, and names that start or end with punctuation
+W508_NAMES = [
+    "x",
+    "X",
+    "s",
+    "k",
+    "ab",
+    "a-x",
+    "x x",
+    "a a",
+    " x",
+    "x.",
+    ".x",
+    "\u00e4",
+    "i",
+]
+W508_NOISE = W508_NAMES + [
+    "\u017f", "\u212a", "K", "S", "I", "\u0130", "\u0131", "A", "B", "_", "-",
+    " ", "  ", ".", "\n", '"', "\u00c4", "1", "exists ", "(",
+]  # fmt: skip
+
+
+def test_w508_counts_names_as_the_whole_document_search_did():
+    rng = random.Random(508)
+    for _ in range(3000):
+        names = rng.sample(W508_NAMES, rng.randint(1, 3))
+        line = " ".join(
+            rng.choice(["wait {", "exists (", "x {"]) + f'parameter "{name}"}}'
+            for name in names
+        )
+        noise = "".join(rng.choice(W508_NOISE) for _ in range(rng.randint(0, 12)))
+        document = noise + line + "".join(rng.sample(W508_NOISE, 3))
+        bodies = [(1, line)]
+        got = [
+            (lineno, re.search(r'"(.*)"', message).group(1))
+            for lineno, _code, message in validator._check_lone_parameters(
+                bodies, document
+            )
+        ]
+        assert got == _w508_reference(bodies, document), (line, document)
+
+
+def test_name_counts_match_a_whole_document_findall():
+    rng = random.Random(5080)
+    for _ in range(3000):
+        names = rng.sample(W508_NAMES, rng.randint(1, 4))
+        document = "".join(rng.choice(W508_NOISE) for _ in range(rng.randint(0, 30)))
+        expected = {
+            name: len(
+                re.findall(
+                    r"(?<![\w-])" + re.escape(name) + r"(?![\w-])",
+                    document,
+                    re.IGNORECASE,
+                )
+            )
+            for name in names
+        }
+        got = validator._name_counts(document, names, limit=100)
+        assert got == expected, (names, document)
+
+
+@pytest.mark.parametrize(
+    "document, name, count",
+    [
+        ("a a a", "a a", 1),  # matches do not overlap
+        ("x a a a a", "a a", 2),
+        ("\u017f S s", "s", 3),  # long s
+        ("\u212a-k K", "k", 1),  # Kelvin sign: `\u212a-k` is one whole name
+        ("ab Ab aB-x", "AB", 2),
+        ("..x .x", ".x", 2),  # not a word start: searched the slow way
+    ],
+)
+def test_name_counts_examples(document, name, count):
+    assert validator._name_counts(document, [name], limit=100) == {name: count}
+
+
+def test_name_counts_search_the_slow_way_if_a_character_folds_two_ways(monkeypatch):
+    """A character matching two ASCII letters sends every name the slow way.
+
+    None does today. If one did, its runs could not be indexed by one
+    letter, so each name is searched for along the document instead.
+    """
+    monkeypatch.setattr(validator, "_ascii_letters_matching", lambda char: ("a", "b"))
+    document = "\u00e9 x X x-y"
+    assert validator._ascii_fold_table(document) is None
+    assert validator._name_counts(document, ["x"], limit=100) == {"x": 2}
+
+
+EXISTS_PIECES = [
+    "exists", "EXISTS", "exi\u017fts", "xexists", "_exists", "-exists", " ", "\t",
+    "\u00a0", "(", "((", ")", "x", "parameter ", "{", "\u2003",
+]  # fmt: skip
+
+
+def test_exists_before_reads_the_tail_as_the_regex_does():
+    rng = random.Random(529)
+    for _ in range(5000):
+        text = "".join(rng.choice(EXISTS_PIECES) for _ in range(rng.randint(0, 8)))
+        end = rng.randint(0, len(text))
+        expected = bool(validator._EXISTS_BEFORE_RE.search(text[:end]))
+        assert validator._exists_before(text, end) is expected, (text, end)
+
+
+def test_many_parameter_references_on_one_line_are_linear_time(tmp_path):
+    """Each reference searched the whole line before it for `exists (`."""
+    body = 'parameter "x" = "1"\nwait echo ' + '{parameter "x"}' * 8000
+    start = time.monotonic()
+    assert issues_for(tmp_path, bes(body)) == []
+    assert time.monotonic() - start < 1.5
+
+
+def test_w508_in_a_file_of_many_tasks_is_linear_time(tmp_path):
+    """A file of many Tasks, each setting and using a parameter, is fast.
+
+    bigfix-content has a 13 MB file of 6060 Tasks. W508 searched the whole
+    file once per parameter reference, so a file that size whose Tasks each
+    set and use a parameter took most of an hour; 1500 small ones took 23 s.
+    """
+    tasks = "".join(
+        f'<Task><Title>T{n}</Title><Relevance>true</Relevance><DefaultAction ID="A">'
+        f'<ActionScript><![CDATA[parameter "InstallPath{n}" = "C:\\app{n}"\n'
+        f'wait cmd.exe /c "{{parameter "InstallPath{n}"}}\\setup.exe"\n'
+        f'delete "{{parameter "InstallPath{n}"}}\\setup.log"]]></ActionScript>'
+        "</DefaultAction></Task>\n"
+        for n in range(1500)
+    )
+    content = bes('wait echo {parameter "Lone"}').replace(
+        "\t<Task>", tasks + "\t<Task>", 1
+    )
+    start = time.monotonic()
+    issues = issues_for(tmp_path, content)
+    assert codes(issues) == ["W508"] and "Lone" in issues[0][2]
+    assert time.monotonic() - start < 2
 
 
 # --- E525: folder create / folder delete path must be quoted ---------------------

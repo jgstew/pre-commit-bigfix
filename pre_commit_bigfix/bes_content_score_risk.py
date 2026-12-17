@@ -235,7 +235,15 @@ MAX_DECODED = 4 * 1024 * 1024  # bytes decoded per file, all layers together
 MAX_INFLATE = 1024 * 1024  # bytes one decompression may produce
 MAX_HEREDOC_LINES = 200  # a longer createfile payload is hard to review
 
-SCRIPT_RE = re.compile(r"<script\b|\bjavascript:|<[^>]*\son[a-z]+\s*=", re.IGNORECASE)
+# W901 and W932 search with _script_match and _remote_match, which find what
+# SCRIPT_RE and REMOTE_CONTENT_RE do: their tag alternatives, searched along
+# the text, try every `<` up to the next `>` (quadratic in unclosed tags)
+_SCRIPT_WORD = r"<script\b|\bjavascript:"
+_ON_HANDLER_TAG = r"<[^>]*\son[a-z]+\s*="
+SCRIPT_RE = re.compile(_SCRIPT_WORD + "|" + _ON_HANDLER_TAG, re.IGNORECASE)
+_SCRIPT_WORD_RE = re.compile(_SCRIPT_WORD, re.IGNORECASE)
+_ON_HANDLER_TAG_RE = re.compile(_ON_HANDLER_TAG, re.IGNORECASE)
+_TAG_OPEN_RE = re.compile("<")
 SESSION_RE = re.compile(r"<\?relevance\b|\bEvaluateRelevance\s*\(", re.IGNORECASE)
 # case-sensitive: `function(` is in every script; `Function(` builds code
 OBFUSCATION_API_RE = re.compile(
@@ -277,13 +285,18 @@ WEAKEN_RE = re.compile(
     r"|usermod\s+-a?G\s+(?:sudo|wheel|admin)|/etc/sudoers|NOPASSWD|authorized_keys",
     re.IGNORECASE,
 )
-REMOTE_CONTENT_RE = re.compile(
-    r"<(?:script|iframe|frame|embed|object|link)\b[^>]*\b(?:src|href|data)\s*=\s*"
-    r"[\"']?(?:https?:)?//"
-    r"|ActiveXObject|WScript\.Shell|Shell\.Application|Scripting\.FileSystemObject"
-    r"|XMLHttpRequest|\bfetch\s*\(|document\.cookie",
-    re.IGNORECASE,
+_REMOTE_TAG_NAME = r"<(?:script|iframe|frame|embed|object|link)\b"
+_REMOTE_TAG = _REMOTE_TAG_NAME + (
+    r"[^>]*\b(?:src|href|data)\s*=\s*[\"']?(?:https?:)?//"
 )
+_REMOTE_WORD = (
+    r"ActiveXObject|WScript\.Shell|Shell\.Application|Scripting\.FileSystemObject"
+    r"|XMLHttpRequest|\bfetch\s*\(|document\.cookie"
+)
+REMOTE_CONTENT_RE = re.compile(_REMOTE_TAG + "|" + _REMOTE_WORD, re.IGNORECASE)
+_REMOTE_TAG_RE = re.compile(_REMOTE_TAG, re.IGNORECASE)
+_REMOTE_TAG_NAME_RE = re.compile(_REMOTE_TAG_NAME, re.IGNORECASE)
+_REMOTE_WORD_RE = re.compile(_REMOTE_WORD, re.IGNORECASE)
 # Where a rule looks: "script" is every ActionScript line (createfile content
 # included) and every line of decoded text; "relevance" is each Relevance and
 # Analysis Property; "desc" is each Description; "file" is the whole file.
@@ -732,7 +745,7 @@ class _Scanner:
         )
         line = element.sourceline or 1
         found = []
-        script = SCRIPT_RE.search(view)
+        script = _script_match(view)
         session = SESSION_RE.search(view)
         if script:
             found.append(
@@ -760,7 +773,7 @@ class _Scanner:
                     line, "W924", f"obfuscation call in a Description: {api[0]!r}"
                 )
             )
-        remote = REMOTE_CONTENT_RE.search(view)
+        remote = _remote_match(view)
         if remote:
             found.append(
                 self.finding(
@@ -821,25 +834,29 @@ class _Scanner:
         return found
 
     def _large_heredocs(self, start, lines):
-        """W990 for a createfile payload longer than MAX_HEREDOC_LINES."""
+        """W990 for a createfile payload longer than MAX_HEREDOC_LINES.
+
+        A payload runs to the next line that is exactly its marker, or to the
+        end. The lines are read once, last first, keeping where each text
+        next occurs, rather than scanning ahead from every `createfile`.
+        """
         found = []
-        for offset, text in enumerate(lines):
+        next_at = {}  # a line's text -> where it next occurs below this line
+        for offset in range(len(lines) - 1, -1, -1):
+            text = lines[offset]
             heredoc = HEREDOC_RE.match(text.strip())
-            if not heredoc:
-                continue
-            size = 0
-            for later in lines[offset + 1 :]:
-                if later == heredoc[1]:
-                    break
-                size += 1
-            if size > MAX_HEREDOC_LINES:
-                found.append(
-                    self.finding(
-                        start + offset,
-                        "W990",
-                        f"a {size}-line createfile payload is hard to review",
+            if heredoc:
+                size = next_at.get(heredoc[1], len(lines)) - offset - 1
+                if size > MAX_HEREDOC_LINES:
+                    found.append(
+                        self.finding(
+                            start + offset,
+                            "W990",
+                            f"a {size}-line createfile payload is hard to review",
+                        )
                     )
-                )
+            next_at[text] = offset
+        found.reverse()
         return found
 
     def _command(self, line, text):
@@ -1062,13 +1079,13 @@ class _Scanner:
         """Every signal that can apply to decoded text, all on the outer line."""
         found = []
         line = 1  # rewritten by the caller's line through W927
-        script = SCRIPT_RE.search(text)
+        script = _script_match(text)
         if script:
             found.append(self.finding(line, "W901", f"script {script[0]!r}"))
         api = OBFUSCATION_API_RE.search(text)
         if api:
             found.append(self.finding(line, "W924", f"obfuscation call {api[0]!r}"))
-        remote = REMOTE_CONTENT_RE.search(text)
+        remote = _remote_match(text)
         if remote:
             found.append(self.finding(line, "W932", f"remote content {remote[0]!r}"))
         found.extend(self.secrets(text, lambda pos: line))
@@ -1089,6 +1106,56 @@ OVERRIDE_PASSWORD_VALUES = frozenset({"required", "empty", "impersonate", "syste
 # an unquoted identifier followed by a call, separator or close: a variable
 # or function in code (`{ secret: params }`, `$PWD = Hash (...)`), not a value
 CODE_REFERENCE_RE = re.compile(r"[A-Za-z_$][\w$.]*\s*[(,})]")
+
+
+def _script_match(text):
+    """SCRIPT_RE.search(text), in linear time."""
+    return _first(
+        _SCRIPT_WORD_RE.search(text),
+        _first_tag_match(_ON_HANDLER_TAG_RE, _TAG_OPEN_RE, text),
+    )
+
+
+def _remote_match(text):
+    """REMOTE_CONTENT_RE.search(text), in linear time."""
+    return _first(
+        _first_tag_match(_REMOTE_TAG_RE, _REMOTE_TAG_NAME_RE, text),
+        _REMOTE_WORD_RE.search(text),
+    )
+
+
+def _first(*matches):
+    """The match starting first; on a tie, the earlier argument's.
+
+    An alternation tries its alternatives in order at each place, so give
+    the matches of its parts in that order.
+    """
+    found = [match for match in matches if match]
+    return min(found, key=lambda match: match.start()) if found else None
+
+
+def _first_tag_match(tag_re, open_re, text):
+    """Search `text` with a tag pattern, trying one opening per `>`.
+
+    The same as tag_re.search(text) for a pattern `<name...[^>]*...` with no
+    `>` after the [^>]*; only the first opening (open_re) after each `>` is
+    tried.
+
+    A tag that matches lies before the next `>`, and if a later opening
+    before that `>` matched, so would the first, whose [^>]* reaches as far.
+    So when the first fails, the search goes on after the `>`.
+    """
+    pos = 0
+    while True:
+        opening = open_re.search(text, pos)
+        if opening is None:
+            return None
+        match = tag_re.match(text, opening.start())
+        if match:
+            return match
+        pos = text.find(">", opening.start()) + 1
+        if not pos:
+            return None
 
 
 def _not_a_secret(src, match):

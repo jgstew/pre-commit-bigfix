@@ -537,8 +537,6 @@ XML_DECL_VERSION_RE = re.compile(r'version\s*=\s*"([^"]*)"', re.IGNORECASE)
 # `<!DOCTYPE html>` in a CDATA Description nor a plist's DOCTYPE in an action
 # matches
 DOCTYPE_RE = bes_common.PROLOG_DOCTYPE_RE
-# trailing spaces/tabs at the end of any line (LF-normalized text)
-TRAILING_WS_RE = re.compile(r"[ \t]+$", re.MULTILINE)
 
 # an entity reference for a character that requires CDATA (or escaping): < > &
 # -- either the named entity or a decimal/hex numeric reference to it. A literal
@@ -602,18 +600,17 @@ CONTENT_OBJECT_SPAN_RE = re.compile(
     r"<(" + "|".join(sorted(CONTENT_TAGS)) + r")\b[^>]*>.*?</\1>", re.DOTALL
 )
 CDATA_RE = re.compile(r"^<!\[CDATA\[(.*)\]\]>$", re.DOTALL)
-# 2+ blank lines immediately before a </ActionScript> close (an optional CDATA
-# terminator may sit between the blank lines and the close tag)
-BLANK_BEFORE_CLOSE_RE = re.compile(
-    r"(\n)(?:[ \t]*\n){2,}([ \t]*(?:\]\]>)?[ \t]*</ActionScript>)"
-)
-# an ActionScript close tag -- either the CDATA terminator `]]>` or, for a
+# An ActionScript close tag -- either the CDATA terminator `]]>` or, for a
 # non-CDATA body, the bare close itself -- with the whitespace that may
-# surround it. Whitespace before `]]>` (or before a bare close) is INSIDE the
-# ActionScript (so it is action content), and whitespace after `]]>` is
-# element text that BigFix appends to the same body -- either way it is a
-# spurious whitespace-only last line of the action (E215).
-CDATA_CLOSE_RE = re.compile(r"[ \t]*(?:\]\]>)?[ \t]*</ActionScript>")
+# surround it: [ \t]*(?:\]\]>)?[ \t]*</ActionScript>. Whitespace before `]]>`
+# (or before a bare close) is INSIDE the ActionScript (so it is action
+# content), and whitespace after `]]>` is element text that BigFix appends to
+# the same body -- either way it is a spurious whitespace-only last line of
+# the action (E215). W205 is 2+ blank lines right before that:
+# (\n)(?:[ \t]*\n){2,} then the close. _close_tags reads both back from each
+# </ActionScript>, as searching for them along the file with those patterns
+# is cubic in a run of spaces and quadratic in a run of blank lines.
+ACTIONSCRIPT_CLOSE = "</ActionScript>"
 CDATA_CLOSE_CANONICAL = "]]></ActionScript>"
 CDATA_CLOSE_CANONICAL_PLAIN = "</ActionScript>"
 
@@ -1416,19 +1413,18 @@ def check_actionscript_cdata(src):
 
 def check_actionscript_blank_lines(src):
     """W205: no more than one blank line before </ActionScript>."""
-    issues = []
-    for match in BLANK_BEFORE_CLOSE_RE.finditer(src):
-        issues.append(
+    return [
+        (
+            _lineno(src, blank_lines),
+            "W205",
             (
-                _lineno(src, match.start()),
-                "W205",
-                (
-                    "more than one blank line before </ActionScript>; add "
-                    f"`{ACTION_BLANK_LINES_MARKER}` if intentional"
-                ),
-            )
+                "more than one blank line before </ActionScript>; add "
+                f"`{ACTION_BLANK_LINES_MARKER}` if intentional"
+            ),
         )
-    return issues
+        for _close, blank_lines, _end in _close_tags(src)
+        if blank_lines is not None
+    ]
 
 
 def check_cdata_close(src):
@@ -1437,27 +1433,77 @@ def check_cdata_close(src):
     Applies to both the CDATA terminator (`]]></ActionScript>`) and, for a
     non-CDATA body, the bare close (`</ActionScript>`).
     """
-    issues = []
-    for match in CDATA_CLOSE_RE.finditer(src):
-        canonical = (
-            CDATA_CLOSE_CANONICAL
-            if "]]>" in match.group(0)
-            else CDATA_CLOSE_CANONICAL_PLAIN
-        )
-        if match.group(0) == canonical:
-            continue
-        issues.append(
+    return [
+        (
+            _lineno(src, close),
+            "E215",
             (
-                _lineno(src, match.start()),
-                "E215",
-                (
-                    "whitespace before the ActionScript close tag (it becomes "
-                    f"a whitespace-only last action line); add `{CDATA_CLOSE_MARKER}` "
-                    "if intentional"
-                ),
-            )
+                "whitespace before the ActionScript close tag (it becomes "
+                f"a whitespace-only last action line); add `{CDATA_CLOSE_MARKER}` "
+                "if intentional"
+            ),
         )
-    return issues
+        for close, _blank_lines, end in _close_tags(src)
+        if src[close:end] != _canonical_close(src[close:end])
+    ]
+
+
+def _canonical_close(text):
+    """The close tag `text` (a close with its whitespace) should be."""
+    return CDATA_CLOSE_CANONICAL if "]]>" in text else CDATA_CLOSE_CANONICAL_PLAIN
+
+
+def _close_tags(src):
+    """[(close, blank_lines, end)] for each </ActionScript> in `src`.
+
+    src[close:end] is the close tag with the whitespace and `]]>` before it
+    (what E215 checks); blank_lines is where the 2+ blank lines before that
+    start (at a newline; what W205 checks), or None. Each is read back from
+    the tag, never across the previous one.
+    """
+    found = []
+    end = 0
+    while True:
+        tag = src.find(ACTIONSCRIPT_CLOSE, end)
+        if tag < 0:
+            return found
+        close = _blanks_back(src, tag, end)
+        if close - 3 >= end and src.startswith("]]>", close - 3):
+            close = _blanks_back(src, close - 3, end)
+        found.append(
+            (close, _blank_lines_back(src, close, end), tag + len(ACTIONSCRIPT_CLOSE))
+        )
+        end = found[-1][2]
+
+
+def _blanks_back(src, pos, floor):
+    """Move `pos` back over the spaces and tabs before it, not past `floor`."""
+    while pos > floor and src[pos - 1] in " \t":
+        pos -= 1
+    return pos
+
+
+def _blank_lines_back(src, pos, floor):
+    """The first newline of 3+ ending at `pos` with only blanks between, or None."""
+    first = None
+    newlines = 0
+    while pos > floor and src[pos - 1] == "\n":
+        newlines += 1
+        first = pos - 1
+        pos = _blanks_back(src, pos - 1, floor)
+    return first if newlines >= 3 else None
+
+
+def _replace_spans(src, replacements):
+    """`src` with each (start, end, text) of `replacements` (in order) put in."""
+    pieces = []
+    last = 0
+    for start, end, text in replacements:
+        pieces.append(src[last:start])
+        pieces.append(text)
+        last = end
+    pieces.append(src[last:])
+    return "".join(pieces)
 
 
 def check_prefetch_lines(src, schemes=DEFAULT_PREFETCH_URL_SCHEMES):
@@ -1939,15 +1985,32 @@ def _relevance_literal(value):
     E212/W212 compare this rather than the raw text. Only parentheses that
     wrap the whole expression are removed: `(true) and (false)` is kept.
     """
-    value = RELEVANCE_COMMENT_RE.sub(" ", value).strip()
-    while value.startswith("(") and value.endswith(")"):
-        depth = 0
-        for index, char in enumerate(value):
-            depth += {"(": 1, ")": -1}.get(char, 0)
-            if depth == 0 and index < len(value) - 1:
-                return value.lower()  # the first `(` closes before the end
-        value = value[1:-1].strip()
-    return value.lower()
+    return _unwrap_parens(RELEVANCE_COMMENT_RE.sub(" ", value).strip()).lower()
+
+
+def _unwrap_parens(value):
+    """Return stripped `value` without the parentheses that wrap all of it.
+
+    A layer goes while the text starts with `(` and ends with `)` and that
+    first `(` does not close before the end. Parens are matched once up
+    front, so deep nesting stays linear. Quotes are not special here.
+    """
+    closer, opened = {}, []
+    for index, char in enumerate(value):
+        if char == "(":
+            opened.append(index)
+        elif char == ")" and opened:
+            closer[opened.pop()] = index
+    start, end = 0, len(value)
+    while value.startswith("(", start, end) and value.endswith(")", start, end):
+        if closer.get(start, end) < end - 1:
+            break  # the first `(` closes before the end
+        start, end = start + 1, end - 1
+        while start < end and value[start].isspace():
+            start += 1
+        while end > start and value[end - 1].isspace():
+            end -= 1
+    return value[start:end]
 
 
 def _decoded_relevance(inner):
@@ -1963,12 +2026,7 @@ def _top_level_operands(value, keyword):
     occur at the top level. Comments are removed and wrapping parentheses
     dropped first (see _relevance_literal).
     """
-    text = RELEVANCE_COMMENT_RE.sub(" ", value).strip()
-    while True:  # drop wrapping parens, as _relevance_literal does
-        unwrapped = _relevance_literal(text)
-        if unwrapped == text.lower():
-            break
-        text = text.strip()[1:-1].strip()
+    text = _unwrap_parens(RELEVANCE_COMMENT_RE.sub(" ", value).strip())
     operands, depth, quoted, start = [], 0, False, 0
     pattern = re.compile(r"\s" + keyword + r"\s", re.IGNORECASE)
     index = 0
@@ -2853,18 +2911,19 @@ def fix_relevance_whitespace(src):
 def fix_blank_lines(src):
     """W205: collapse 2+ blank lines before </ActionScript> to one."""
     fixed = []
-
-    def repl(match):
+    replacements = []
+    for close, blank_lines, end in _close_tags(src):
+        if blank_lines is None:
+            continue
         fixed.append(
             (
-                _lineno(src, match.start()),
+                _lineno(src, blank_lines),
                 "W205",
                 "collapsed blank lines before </ActionScript>",
             )
         )
-        return match.group(1) + "\n" + match.group(2)
-
-    return BLANK_BEFORE_CLOSE_RE.sub(repl, src), fixed
+        replacements.append((blank_lines, end, "\n\n" + src[close:end]))
+    return _replace_spans(src, replacements), fixed
 
 
 def fix_cdata_close(src):
@@ -2874,25 +2933,20 @@ def fix_cdata_close(src):
     non-CDATA body, the bare close (`</ActionScript>`).
     """
     fixed = []
-
-    def repl(match):
-        canonical = (
-            CDATA_CLOSE_CANONICAL
-            if "]]>" in match.group(0)
-            else CDATA_CLOSE_CANONICAL_PLAIN
-        )
-        if match.group(0) == canonical:
-            return match.group(0)
+    replacements = []
+    for close, _blank_lines, end in _close_tags(src):
+        canonical = _canonical_close(src[close:end])
+        if src[close:end] == canonical:
+            continue
         fixed.append(
             (
-                _lineno(src, match.start()),
+                _lineno(src, close),
                 "E215",
                 "stripped whitespace before the ActionScript close tag",
             )
         )
-        return canonical
-
-    return CDATA_CLOSE_RE.sub(repl, src), fixed
+        replacements.append((close, end, canonical))
+    return _replace_spans(src, replacements), fixed
 
 
 def fix_cdata_required(src):
@@ -3168,16 +3222,21 @@ def fix_xml_declaration(src):
 
 
 def fix_trailing_whitespace(src):
-    """W210: strip trailing spaces/tabs from every line."""
-    new_src = TRAILING_WS_RE.sub("", src)
-    if new_src == src:
-        return src, []
+    """W210: strip trailing spaces/tabs from every line.
+
+    Line by line, not with [ \\t]+$ (MULTILINE), which is tried from every
+    space of a run that does not end its line.
+    """
+    lines = src.split("\n")
+    stripped = [line.rstrip(" \t") for line in lines]
     fixed = [
         (lineno, "W210", "stripped trailing whitespace")
-        for lineno, line in enumerate(src.split("\n"), start=1)
-        if line != line.rstrip(" \t")
+        for lineno, (line, new_line) in enumerate(zip(lines, stripped), start=1)
+        if line != new_line
     ]
-    return new_src, fixed
+    if not fixed:
+        return src, []
+    return "\n".join(stripped), fixed
 
 
 # --------------------------------------------------------------------------

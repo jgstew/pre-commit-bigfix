@@ -15,6 +15,9 @@ main()'s exit codes.
 
 import base64
 import gzip
+import random
+import re
+import time
 import zlib
 from pathlib import Path
 
@@ -882,3 +885,114 @@ def test_plist_doctype_in_createfile_is_not_a_dtd():
         "<plist/>\nEOF"
     )
     assert "W929" not in codes(bes(actionscript=body))
+
+
+# --- Description tags are searched in linear time ---------------------------------
+
+# SCRIPT_RE and REMOTE_CONTENT_RE as first written
+SCRIPT_REFERENCE_RE = re.compile(
+    r"<script\b|\bjavascript:|<[^>]*\son[a-z]+\s*=", re.IGNORECASE
+)
+REMOTE_REFERENCE_RE = re.compile(
+    r"<(?:script|iframe|frame|embed|object|link)\b[^>]*\b(?:src|href|data)\s*=\s*"
+    r"[\"']?(?:https?:)?//"
+    r"|ActiveXObject|WScript\.Shell|Shell\.Application|Scripting\.FileSystemObject"
+    r"|XMLHttpRequest|\bfetch\s*\(|document\.cookie",
+    re.IGNORECASE,
+)
+TAG_PIECES = [
+    "<", "<", ">", " ", "\t", "\n", "on", "ON", "click", "load", "=", "script",
+    "SCRIPT", "javascript:", "x", "src", "href", "data", "//", "http:", "https:",
+    '"', "'", "iframe", "link", "ActiveXObject", "fetch (", "document.cookie",
+    "\u017f", "\u212a", "-", "<p ", "<a ", "<iframe ",
+]  # fmt: skip
+
+
+def _span(match):
+    return match and (match.span(), match[0])
+
+
+def test_description_tag_searches_match_their_first_patterns():
+    rng = random.Random(901)
+    for _ in range(20000):
+        text = "".join(rng.choice(TAG_PIECES) for _ in range(rng.randint(0, 16)))
+        assert _span(hook._script_match(text)) == _span(
+            SCRIPT_REFERENCE_RE.search(text)
+        ), text
+        assert _span(hook._remote_match(text)) == _span(
+            REMOTE_REFERENCE_RE.search(text)
+        ), text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<script onload="x">',  # both start at 0: `<script` is tried first
+        "<a href=x> <b onclick=x",  # the second tag, after a `>`
+        "<a <b onclick=x>",  # the first `<` of a stretch reaches it too
+        "<p> x onclick=y",  # outside any tag
+        "<iframe src=x <script src=//e>",
+        "<iframe> <link href='https://e'> ActiveXObject",
+        "fetch (x) <script src=//e>",
+    ],
+)
+def test_description_tag_search_examples(text):
+    assert _span(hook._script_match(text)) == _span(SCRIPT_REFERENCE_RE.search(text))
+    assert _span(hook._remote_match(text)) == _span(REMOTE_REFERENCE_RE.search(text))
+
+
+@pytest.mark.parametrize(
+    "description",
+    ["<" * 40000, "<p " * 20000, "<script " * 12000, "<!--" * 15000],
+    ids=["lt", "open-tag", "open-script", "open-comment"],
+)
+def test_unclosed_tags_in_a_description_are_scored_in_linear_time(description):
+    """W901's and W932's tag patterns tried every `<` up to the next `>`:
+    a Description of 40000 `<` took 6 s, of 80000 four times that.
+    """
+    start = time.monotonic()
+    hook.score_text(bes(description=description))
+    assert time.monotonic() - start < 1
+
+
+# --- W990 finds each createfile payload's end in linear time ----------------------
+
+
+def _large_heredocs_reference(start, lines):
+    """W990's (line, size) as first written: a scan to the marker per heredoc."""
+    found = []
+    for offset, text in enumerate(lines):
+        heredoc = hook.HEREDOC_RE.match(text.strip())
+        if not heredoc:
+            continue
+        size = 0
+        for later in lines[offset + 1 :]:
+            if later == heredoc[1]:
+                break
+            size += 1
+        if size > hook.MAX_HEREDOC_LINES:
+            found.append((start + offset, size))
+    return found
+
+
+def test_large_heredocs_match_the_scan_to_each_marker(monkeypatch):
+    monkeypatch.setattr(hook, "MAX_HEREDOC_LINES", 2)
+    rng = random.Random(990)
+    pieces = ["createfile until END", "createfile until X", "END", "X", " END", "x"]
+    scanner = hook._Scanner(None, ())
+    for _ in range(3000):
+        lines = [rng.choice(pieces) for _ in range(rng.randint(0, 12))]
+        got = [
+            (f.line, int(f.message.split("-line")[0].split()[-1]))
+            for f in scanner._large_heredocs(7, lines)
+        ]
+        assert got == _large_heredocs_reference(7, lines), lines
+
+
+def test_many_unclosed_createfiles_are_measured_in_linear_time():
+    """Each `createfile until` scanned the rest of the script for its marker."""
+    lines = ["createfile until END%d" % (n % 2) for n in range(20000)]
+    start = time.monotonic()
+    found = hook._Scanner(None, ())._large_heredocs(1, lines)
+    assert len(found) == 20000 - hook.MAX_HEREDOC_LINES - 1
+    assert time.monotonic() - start < 0.5
