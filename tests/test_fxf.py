@@ -1085,6 +1085,42 @@ def test_file_with_no_id_prefix_gets_a_placeholder_and_no_finding():
     assert fxf.validate_fxf(raw) == []
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "540 Item - Example.bes",
+        "540- Item - Example.bes",  # bes-siterepo-validate-layout E809's form
+        "540-Item - Example.bes",
+    ],
+)
+def test_id_prefix_is_read_like_bes_siterepo_validate_layout(name):
+    """A numeric ID, then a space or a hyphen, as the layout hook reads it."""
+    _raw, item, _ancestors, issues = written(task(), Path("Tasks") / name)
+    assert item.header("X-Fixlet-ID") == "540"
+    assert issues == []
+
+
+def test_non_ascii_digits_are_not_an_id_prefix():
+    """Only 0-9 make an ID (the layout hook's E800 reports anything else)."""
+    _raw, item, _ancestors, _ = written(task(), Path("Tasks/\u0665\u0664 Item.bes"))
+    assert item.header("X-Fixlet-ID") == fxf.PLACEHOLDER_ID
+
+
+def test_build_site_orders_and_numbers_hyphen_prefixed_items_by_id(tmp_path):
+    content = tmp_path / "Content" / "Top"
+    content.mkdir(parents=True)
+    (tmp_path / "siteConfig.xml").write_text(
+        "<SiteConfig><BesFileDir>Content</BesFileDir></SiteConfig>"
+    )
+    (content / "10- B.bes").write_bytes(task())
+    (content / "9- A.bes").write_bytes(task())
+    built, issues = fxf.build_site_fxf(tmp_path, "Top")
+    assert issues == []
+    items = [item for item, _ancestors in fxf.parse_fxf(built).walk_items()]
+    assert [item.header("X-Fixlet-ID") for item in items] == ["9", "10"]
+    assert fxf.validate_fxf(built) == []
+
+
 def test_default_folder_digest_is_the_parent_directory():
     _raw, _item, ancestors, _ = written(task())
     assert [d.header("Subject") for d in ancestors] == ["Tasks"]
