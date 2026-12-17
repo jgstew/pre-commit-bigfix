@@ -1020,6 +1020,7 @@ def source_bes(fixlet_id):
 def written(bes, path=ITEM_PATH, **kwargs):
     """Run bes_to_fxf; return its bytes, the one item, its ancestors, issues."""
     raw, issues = fxf.bes_to_fxf(bes, path, **kwargs)
+    assert raw is not None, f"nothing written: {issues}"
     ((item, ancestors),) = list(fxf.parse_fxf(raw).walk_items())
     return raw, item, ancestors, issues
 
@@ -1442,8 +1443,130 @@ def as_kind(bes, kind):
     )
 
 
-def test_baselines_are_not_written_in_v1():
-    assert fxf.bes_to_fxf(as_kind(task(), "Baseline"), ITEM_PATH) == (None, [])
+# Baselines, as a root's gathered FXF writes one (2026-12-17).
+
+
+def baseline(included="true", script="\nwait one\n\n  two\n"):
+    """A small Baseline of two components, the second in its relevance."""
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<BES>\n<Baseline>\n'
+        "<Title>Example Baseline</Title>\n"
+        "<Description><![CDATA[\n  <P>A baseline.</P>\n]]></Description>\n"
+        "<Relevance>exists client</Relevance>\n"
+        "<Source>Internal</Source>\n<SourceReleaseDate>2026-12-09</SourceReleaseDate>\n"
+        "<SANSID></SANSID>\n<Domain>BESC</Domain>\n"
+        "<BaselineComponentCollection>\n<BaselineComponentGroup>\n"
+        '<BaselineComponent Name="First &amp; one" IncludeInRelevance="false" '
+        'SourceID="5" ActionName="Action1">\n'
+        f'<ActionScript MIMEType="application/x-Fixlet-Windows-Shell"><![CDATA[{script}]]></ActionScript>\n'
+        '<SuccessCriteria Option="OriginalRelevance"></SuccessCriteria>\n'
+        "<Relevance><![CDATA[a < b]]></Relevance>\n"
+        "</BaselineComponent>\n"
+        f'<BaselineComponent Name="Second" IncludeInRelevance="{included}" '
+        'SourceID="6" ActionName="Action1">\n'
+        '<ActionScript MIMEType="application/x-sh"><![CDATA[echo two]]></ActionScript>\n'
+        '<Relevance>exists file "two"</Relevance>\n'
+        "</BaselineComponent>\n"
+        "</BaselineComponentGroup>\n</BaselineComponentCollection>\n"
+        "</Baseline>\n</BES>\n"
+    ).encode()
+
+
+def test_baseline_is_written_as_an_item():
+    raw, item, _ancestors, issues = written(baseline())
+    assert issues == []
+    assert item.header("X-Fixlet-Type") == "Baseline"
+    assert item.header("X-Fixlet-Default-Action") == "BaselineActionLinkContentID"
+    assert fxf.validate_fxf(raw) == []
+
+
+def test_baseline_link_and_its_empty_action_part():
+    raw, _item, _ancestors, _ = written(baseline())
+    assert (
+        b"\r\n<!-- StartBESFixletMessage --><P>A baseline.</P><!-- EndBESFixletMessage -->"
+        b"\r\n<!-- StartFixletButtonArea -->\r\n<!-- StartBESFixletPrelink -->Click "
+        b'<!-- EndBESFixletPrelink --><a href="cid:BaselineActionLinkContentID">'
+        b"<!-- StartBESFixletLink -->here<!-- EndBESFixletLink --></a>"
+        b"<!-- StartBESFixletPostlink --> to deploy this action group."
+        b"<!-- EndBESFixletPostlink --><!-- EndFixletButtonArea -->\r\n\r\n"
+        b"--F7\r\nContent-id: BaselineActionLinkContentID\r\n"
+        b"Content-Type: application/x-Fixlet-Windows-Shell\r\n\r\n\r\n--F7--\r\n"
+    ) in raw
+
+
+def test_baseline_headers_in_order():
+    _raw, item, _ancestors, _ = written(baseline())
+    assert [h.name for h in item.headers] == [
+        "Subject",
+        "X-Relevant-When",
+        "X-Relevant-When",
+        "X-Fixlet-ID",
+        "X-Fixlet-Category",
+        "X-Fixlet-Default-Action",
+        "X-Fixlet-Source",
+        "X-Fixlet-Source-Release-Date",
+        "X-Fixlet-Download-Size",
+        "componentsxml",
+        "X-Fixlet-Type",
+        "Content-Type",
+    ]
+    assert item.header("X-Fixlet-Download-Size") == ""
+
+
+def test_baseline_components_are_one_line_xml():
+    """Attributes in name order, no whitespace between elements, one CDATA
+    per ActionScript line (edge line breaks trimmed) joined by CR LF.
+    """
+    _raw, item, _ancestors, _ = written(baseline())
+    assert item.header("componentsxml") == (
+        '<?xml version="1.0" encoding="UTF-8"?><BaselineComponentCollection>'
+        "<BaselineComponentGroup>"
+        '<BaselineComponent ActionName="Action1" IncludeInRelevance="false" '
+        'Name="First &amp; one" SourceID="5">'
+        '<ActionScript MIMEType="application/x-Fixlet-Windows-Shell">'
+        "<![CDATA[wait one]]>&#x0D;&#x0A;<![CDATA[]]>&#x0D;&#x0A;<![CDATA[  two]]>"
+        "</ActionScript>"
+        '<SuccessCriteria Option="OriginalRelevance"></SuccessCriteria>'
+        "<Relevance><![CDATA[a < b]]></Relevance></BaselineComponent>"
+        '<BaselineComponent ActionName="Action1" IncludeInRelevance="true" '
+        'Name="Second" SourceID="6">'
+        '<ActionScript MIMEType="application/x-sh"><![CDATA[echo two]]></ActionScript>'
+        '<Relevance><![CDATA[exists file "two"]]></Relevance></BaselineComponent>'
+        "</BaselineComponentGroup></BaselineComponentCollection>"
+    )
+
+
+def test_cdata_end_in_a_baseline_script_is_split():
+    """A choice (no root output shows it): the usual way to hold ]]> in CDATA."""
+    bes = baseline(script="X").replace(b"<![CDATA[X]]>", b"a ]]&gt; b")
+    _raw, item, _ancestors, _ = written(bes)
+    assert "<![CDATA[a ]]]]><![CDATA[> b]]>" in item.header("componentsxml")
+
+
+@pytest.mark.parametrize("included", ["true", "1"])
+def test_baseline_relevance_gains_its_included_components(included):
+    _raw, item, _ancestors, _ = written(baseline(included=included))
+    assert item.header_all("X-Relevant-When") == [
+        "exists client",
+        '(exists true whose (if true then (exists file "two") else false))',
+    ]
+
+
+def test_included_components_relevance_is_joined_with_or():
+    bes = baseline().replace(
+        b'IncludeInRelevance="false"', b'IncludeInRelevance="true"'
+    )
+    _raw, item, _ancestors, _ = written(bes)
+    assert item.header_all("X-Relevant-When")[1] == (
+        "(exists true whose (if true then (a < b) else false)) OR "
+        '(exists true whose (if true then (exists file "two") else false))'
+    )
+
+
+@pytest.mark.parametrize("included", ["false", "0"])
+def test_baseline_with_no_included_component_gains_no_relevance(included):
+    _raw, item, _ancestors, _ = written(baseline(included=included))
+    assert item.header_all("X-Relevant-When") == ["exists client"]
 
 
 def test_e1023_computer_group_is_not_written():
