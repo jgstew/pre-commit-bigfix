@@ -30,10 +30,14 @@ from pre_commit_bigfix import bes_common, fxf
 SKIP_MARKER = "pre-commit-skip: bes-gather-check"
 
 # FXF structure (E1000-E1016, W1000) and the round trip: BES that FXF cannot
-# hold (E1020-E1022, W1020-W1022), BES.xsd on converted items (E1024), and
-# differences the round trip makes (E1025).
+# hold (E1020-E1022, W1020-W1022), BES that passes BES.xsd but that a root's
+# repository-site validation rejects (E1021, E1023, E1026), BES.xsd on
+# converted items (E1024), and differences the round trip makes (E1025).
 ROUND_TRIP_CODES = frozenset(
-    {"E1020", "E1021", "E1022", "E1024", "E1025", "W1020", "W1021", "W1022"}
+    {
+        *("E1020", "E1021", "E1022", "E1023", "E1024", "E1025", "E1026"),
+        *("W1020", "W1021", "W1022"),
+    }
 )
 KNOWN_CODES = frozenset(fxf.STRUCTURE_CODES) | ROUND_TRIP_CODES
 

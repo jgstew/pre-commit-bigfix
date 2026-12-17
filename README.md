@@ -1028,10 +1028,12 @@ changes a file.
 - **`.bes` files**: the item is written as the FXF a root would publish (the
   ID from the `<ID> Name.bes` file name), that FXF is checked, converted back
   and compared (`E1025`), and what FXF cannot hold is reported (`E1020`-`E1022`,
-  `W1020`-`W1022`). A file of several objects is valid: each object is
-  checked this way on its own, at its own lines. Baselines and ComputerGroups
-  are not converted yet, and a file that is not well-formed XML or fails
-  BES.xsd is left to `bes-schema-validate`.
+  `W1020`-`W1022`). Content that passes BES.xsd but that a root's
+  repository-site validation rejects is reported too (`E1021`, `E1023`,
+  `E1026`): one such file fails the sync of the whole site. A file of several
+  objects is valid: each object is checked this way on its own, at its own
+  lines. Baselines are not converted yet, and a file that is not well-formed
+  XML or fails BES.xsd is left to `bes-schema-validate`.
 
 | code | check |
 | --- | --- |
@@ -1055,8 +1057,10 @@ changes a file.
 | `E1020` | the BES holds what an FXF item cannot: a line break in a field written as a header (Title, Category, Source..., a MIMEField name or value; written as a space), or a MIMEField named like a header FXF uses for the item itself (left out) |
 | `E1021` | `GroupRelevance`, which a root's site validation rejects (`bes-relevance-convert-group` converts it); the item is not written |
 | `E1022` | a character windows-1252 (the FXF character set) cannot hold, outside the Description; it is written as `?` |
+| `E1023` | a `ComputerGroup`, which a root's repository-site validation rejects ("Object Type Not Supported", seen on a root); the item is not written |
 | `E1024` | an item converted from FXF fails BES.xsd (the first schema error is shown) |
 | `E1025` | a round trip changes something no known loss (below) explains: the field and both values are shown, at the line of what changed |
+| `E1026` | an action with no `Description`, which BES.xsd allows but on which a root's repository-site validation fails ("class NoSuchChildElement", seen on a root; inferred from the one such action in a site that failed, while actions lacking only SuccessCriteria gathered) |
 | `W1000` | bare LF line endings (every FXF the platform writes uses CRLF) |
 | `W1020` | a character windows-1252 cannot hold, in the Description (HCL documents such characters as allowed only there; how a root writes them is not confirmed) |
 | `W1021` | a MIMEField named like a field's FXF header (`x-fixlet-source`): gathered, it is read as that field |
