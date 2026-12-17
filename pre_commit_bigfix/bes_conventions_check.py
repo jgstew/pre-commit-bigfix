@@ -1986,15 +1986,32 @@ def _relevance_literal(value):
     E212/W212 compare this rather than the raw text. Only parentheses that
     wrap the whole expression are removed: `(true) and (false)` is kept.
     """
-    value = RELEVANCE_COMMENT_RE.sub(" ", value).strip()
-    while value.startswith("(") and value.endswith(")"):
-        depth = 0
-        for index, char in enumerate(value):
-            depth += {"(": 1, ")": -1}.get(char, 0)
-            if depth == 0 and index < len(value) - 1:
-                return value.lower()  # the first `(` closes before the end
-        value = value[1:-1].strip()
-    return value.lower()
+    return _unwrap_parens(RELEVANCE_COMMENT_RE.sub(" ", value).strip()).lower()
+
+
+def _unwrap_parens(value):
+    """Return stripped `value` without the parentheses that wrap all of it.
+
+    A layer goes while the text starts with `(` and ends with `)` and that
+    first `(` does not close before the end. Parens are matched once up
+    front, so deep nesting stays linear. Quotes are not special here.
+    """
+    closer, opened = {}, []
+    for index, char in enumerate(value):
+        if char == "(":
+            opened.append(index)
+        elif char == ")" and opened:
+            closer[opened.pop()] = index
+    start, end = 0, len(value)
+    while value.startswith("(", start, end) and value.endswith(")", start, end):
+        if closer.get(start, end) < end - 1:
+            break  # the first `(` closes before the end
+        start, end = start + 1, end - 1
+        while start < end and value[start].isspace():
+            start += 1
+        while end > start and value[end - 1].isspace():
+            end -= 1
+    return value[start:end]
 
 
 def _decoded_relevance(inner):
@@ -2010,12 +2027,7 @@ def _top_level_operands(value, keyword):
     occur at the top level. Comments are removed and wrapping parentheses
     dropped first (see _relevance_literal).
     """
-    text = RELEVANCE_COMMENT_RE.sub(" ", value).strip()
-    while True:  # drop wrapping parens, as _relevance_literal does
-        unwrapped = _relevance_literal(text)
-        if unwrapped == text.lower():
-            break
-        text = text.strip()[1:-1].strip()
+    text = _unwrap_parens(RELEVANCE_COMMENT_RE.sub(" ", value).strip())
     operands, depth, quoted, start = [], 0, False, 0
     pattern = re.compile(r"\s" + keyword + r"\s", re.IGNORECASE)
     index = 0
