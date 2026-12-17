@@ -521,11 +521,10 @@ def test_readme_documents_each_known_loss(rule):
     assert f"`{rule}`" in readme_section()
 
 
-def test_release_notes_announce_the_hook_for_this_version():
-    from pre_commit_bigfix import __version__
-
+def test_release_notes_announce_the_hook_in_the_release_that_added_it():
+    """Pinned to v2.6.0, so later version bumps do not break it."""
     notes = (REPO / "RELEASE_NOTES.md").read_text(encoding="utf-8")
-    section = notes.split(f"## v{__version__}\n", 1)[1].split("\n## ", 1)[0]
+    section = notes.split("## v2.6.0\n", 1)[1].split("\n## ", 1)[0]
     assert HOOK_ID in section
     assert "### Added" in section
 

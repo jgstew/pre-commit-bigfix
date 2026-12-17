@@ -32,8 +32,8 @@ Its layout follows a real repository-site FXF gathered by a BigFix 11 root
   `site.xml` relevance; sub-folders are nested digests; boundaries are
   `D<n>D` (digests, numbered in order), `F<ID>` (an item), `AF<ID>` (an
   analysis's property parts);
-- `X-Fixlet-ID` is the file name's numeric prefix; `<Domain>` is dropped;
-  `X-Fixlet-Category:` is always written; dates become `dd Mon yyyy` and
+- `X-Fixlet-ID` is the file name's numeric prefix (before a space or a
+  hyphen); `<Domain>` is dropped; `X-Fixlet-Category:` is always written; dates become `dd Mon yyyy` and
   evaluation periods `H:M:S`;
 - the Description and every action's link text share one `text/html` part,
   delimited by `<!-- StartBESFixlet... -->` markers.
