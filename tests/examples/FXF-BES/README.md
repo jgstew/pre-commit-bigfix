@@ -28,8 +28,10 @@ whitespace hooks in `.pre-commit-config.yaml` skip them.
 Its layout follows real repository-site FXFs gathered by a BigFix 11 root
 (a private site, kept out of this repo) and the BES Support FXFs. On
 2026-12-17 `build_site_fxf` wrote both FXFs of that site byte for byte: 15
-items, among them Tasks, a Fixlet, Analyses and a Baseline. The rules it
-confirmed:
+items, among them Tasks, a Fixlet, Analyses and a Baseline. Three more edge
+items were gathered the same day (a MIMEField Value of two lines, a
+MIMEField named `x-fixlet-source`, characters windows-1252 cannot hold),
+and it wrote the result byte for byte again. The rules they confirmed:
 
 - the top digest is the folder (`Subject: Examples`) and carries the
   `site.xml` relevance; sub-folders are nested digests, written before the
@@ -43,9 +45,17 @@ confirmed:
   hyphen); `<Domain>` is dropped; `X-Fixlet-Category:` is always written;
   dates become `dd Mon yyyy` and evaluation periods `H:M:S`;
 - an empty element is written as an empty header and an absent one is not,
-  except that an empty `SANSID` writes no header and a Task or Baseline
-  without `DownloadSize` writes an empty one; `SuccessCriteriaLocked` is
-  not written;
+  except that an empty `SANSID` writes no header, a Task or Baseline
+  without `DownloadSize` writes an empty one, and a Task without
+  `SourceSeverity` writes an empty one; `SuccessCriteriaLocked` is not
+  written;
+- MIMEFields are written in name order, not source order; a line break in
+  a MIMEField Value becomes a space; a MIMEField named like a field's
+  header is written after that field's header, and the root reads the last
+  of the two, so the MIMEField's value replaces the field (its REST export
+  shows it);
+- a character windows-1252 cannot hold is written as `?` (seen in a
+  Description, whose part keeps `charset=us-ascii`; E1022, W1020);
 - the Description and every action's link text share one `text/html` part,
   delimited by `<!-- StartBESFixlet... -->` markers; the Description is put
   on one line (a line break becomes a space) and trimmed;
@@ -71,7 +81,12 @@ These are the writer's choices where no sample showed the answer:
 - a `/* */` inside a string is not a comment; the text is trimmed only when
   a comment was removed; comments in item relevance and SuccessCriteria are
   kept (no sample had one);
-- a Fixlet without `DownloadSize` writes an empty header, as a Task does;
+- a Fixlet without `DownloadSize`, and a Fixlet or Baseline without
+  `SourceSeverity`, writes an empty header, as a Task does;
+- MIMEFields sort with case not counting, and fields of one name keep their
+  order (every sampled name was lowercase and unique);
+- of a field's repeated headers the last that is not empty wins: an empty
+  MIMEField named like the field does not replace it;
 - tabs at the ends of a Description are trimmed, as spaces and line breaks
   are;
 - a Baseline's added relevance joins its included components across all of
@@ -80,8 +95,7 @@ These are the writer's choices where no sample showed the answer:
 - in `componentsxml`, a component's Relevance is split into CDATA lines as
   an ActionScript is, and `]]>` splits its CDATA section;
 - a line break in an action's Settings text (a multi-line PreAction
-  message, say) becomes one space;
-- a character windows-1252 cannot hold is written as `?` (E1022, W1020).
+  message, say) becomes one space.
 
 ## `client/` - synthetic client-flavour FXF
 

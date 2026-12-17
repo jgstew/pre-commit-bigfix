@@ -1201,7 +1201,7 @@ def test_empty_category_always_written():
 
 def test_absent_optional_elements_write_no_header():
     _raw, item, _ancestors, _ = written(task())
-    for name in ("Source-Severity", "Source-ID", "CVE", "SANS"):
+    for name in ("Source-ID", "CVE", "SANS"):
         assert item.header(f"X-Fixlet-{name}") is None, name
 
 
@@ -1595,6 +1595,7 @@ def test_baseline_headers_in_order():
         "X-Fixlet-Category",
         "X-Fixlet-Default-Action",
         "X-Fixlet-Source",
+        "X-Fixlet-Source-Severity",
         "X-Fixlet-Source-Release-Date",
         "X-Fixlet-Download-Size",
         "componentsxml",
