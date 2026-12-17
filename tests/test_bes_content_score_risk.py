@@ -953,3 +953,46 @@ def test_unclosed_tags_in_a_description_are_scored_in_linear_time(description):
     start = time.monotonic()
     hook.score_text(bes(description=description))
     assert time.monotonic() - start < 1
+
+
+# --- W990 finds each createfile payload's end in linear time ----------------------
+
+
+def _large_heredocs_reference(start, lines):
+    """W990's (line, size) as first written: a scan to the marker per heredoc."""
+    found = []
+    for offset, text in enumerate(lines):
+        heredoc = hook.HEREDOC_RE.match(text.strip())
+        if not heredoc:
+            continue
+        size = 0
+        for later in lines[offset + 1 :]:
+            if later == heredoc[1]:
+                break
+            size += 1
+        if size > hook.MAX_HEREDOC_LINES:
+            found.append((start + offset, size))
+    return found
+
+
+def test_large_heredocs_match_the_scan_to_each_marker(monkeypatch):
+    monkeypatch.setattr(hook, "MAX_HEREDOC_LINES", 2)
+    rng = random.Random(990)
+    pieces = ["createfile until END", "createfile until X", "END", "X", " END", "x"]
+    scanner = hook._Scanner(None, ())
+    for _ in range(3000):
+        lines = [rng.choice(pieces) for _ in range(rng.randint(0, 12))]
+        got = [
+            (f.line, int(f.message.split("-line")[0].split()[-1]))
+            for f in scanner._large_heredocs(7, lines)
+        ]
+        assert got == _large_heredocs_reference(7, lines), lines
+
+
+def test_many_unclosed_createfiles_are_measured_in_linear_time():
+    """Each `createfile until` scanned the rest of the script for its marker."""
+    lines = ["createfile until END%d" % (n % 2) for n in range(20000)]
+    start = time.monotonic()
+    found = hook._Scanner(None, ())._large_heredocs(1, lines)
+    assert len(found) == 20000 - hook.MAX_HEREDOC_LINES - 1
+    assert time.monotonic() - start < 0.5
