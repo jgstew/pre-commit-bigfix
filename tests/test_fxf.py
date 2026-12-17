@@ -779,7 +779,6 @@ def test_relevance_that_only_looks_inherited_is_kept_when_nothing_else_remains()
         ("Fixlet/SourceReleaseDate", "2026-12-16"),
         ("Fixlet/SourceSeverity", "Low"),
         ("Fixlet/CVENames", None),
-        ("Fixlet/SANSID", None),
     ],
 )
 def test_header_to_element(path, value):
@@ -787,6 +786,12 @@ def test_header_to_element(path, value):
     element = tree(bes).find(path)
     assert element is not None, path
     assert element.text == value
+
+
+def test_no_sans_header_gives_no_sansid():
+    """A root writes no X-Fixlet-SANS for an empty SANSID, so none comes back."""
+    bes, _ = to_bes("2")
+    assert tree(bes).find("Fixlet/SANSID") is None
 
 
 def test_absent_headers_give_absent_elements():

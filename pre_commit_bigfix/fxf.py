@@ -1084,15 +1084,15 @@ ELEMENT_HEADERS = (
 HEADER_TEXT_ELEMENTS = frozenset({"Title", "Category", "Name", "Value"}) | {
     element for element, _ in ELEMENT_HEADERS
 }
-# Action children that each one-line XML header carries, in schema order.
+# Action children that each one-line XML header carries, in schema order. A
+# root writes no SuccessCriteriaLocked (nor does its REST export hold it).
 ACTION_XML_HEADERS = (
     ("ActionSettings", "ActionSettings", ("Settings", "SettingsLocks")),
-    (
-        "SuccessCriteria",
-        "ActionSuccessCriteria",
-        ("SuccessCriteria", "SuccessCriteriaLocked"),
-    ),
+    ("SuccessCriteria", "ActionSuccessCriteria", ("SuccessCriteria",)),
 )
+# Item types a root writes an empty X-Fixlet-Download-Size for when they have
+# no DownloadSize (seen for Tasks; a Fixlet has the same fields).
+EMPTY_DOWNLOAD_SIZE_TYPES = frozenset({"Fixlet", "Task"})
 ACTION_LINK = (
     "<!-- StartBESFixletPrelink -->{0}<!-- EndBESFixletPrelink -->"
     '<a href="cid:{3}"><!-- StartBESFixletLink -->{1}<!-- EndBESFixletLink --></a>'
@@ -1283,11 +1283,16 @@ def _object_lines(content, path):
         headers.append(("X-Fixlet-Default-Action", default.get("ID")))
     for element, header in ELEMENT_HEADERS:
         found = content.find(element)
-        if found is not None:
-            value = found.text or ""
-            headers.append(
-                (header, _fxf_date(value) if element == "SourceReleaseDate" else value)
-            )
+        if found is None:
+            if element == "DownloadSize" and content.tag in EMPTY_DOWNLOAD_SIZE_TYPES:
+                headers.append((header, ""))
+            continue
+        value = found.text or ""
+        if element == "SANSID" and not value.strip():
+            continue  # a root writes no X-Fixlet-SANS for an empty SANSID
+        headers.append(
+            (header, _fxf_date(value) if element == "SourceReleaseDate" else value)
+        )
     for header, holder, children in ACTION_XML_HEADERS:
         for action in actions:
             kept = [e for e in action if e.tag in children]
