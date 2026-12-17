@@ -2584,6 +2584,29 @@ def test_name_counts_search_the_slow_way_if_a_character_folds_two_ways(monkeypat
     assert validator._name_counts(document, ["x"], limit=100) == {"x": 2}
 
 
+EXISTS_PIECES = [
+    "exists", "EXISTS", "exi\u017fts", "xexists", "_exists", "-exists", " ", "\t",
+    "\u00a0", "(", "((", ")", "x", "parameter ", "{", "\u2003",
+]  # fmt: skip
+
+
+def test_exists_before_reads_the_tail_as_the_regex_does():
+    rng = random.Random(529)
+    for _ in range(5000):
+        text = "".join(rng.choice(EXISTS_PIECES) for _ in range(rng.randint(0, 8)))
+        end = rng.randint(0, len(text))
+        expected = bool(validator._EXISTS_BEFORE_RE.search(text[:end]))
+        assert validator._exists_before(text, end) is expected, (text, end)
+
+
+def test_many_parameter_references_on_one_line_are_linear_time(tmp_path):
+    """Each reference searched the whole line before it for `exists (`."""
+    body = 'parameter "x" = "1"\nwait echo ' + '{parameter "x"}' * 8000
+    start = time.monotonic()
+    assert issues_for(tmp_path, bes(body)) == []
+    assert time.monotonic() - start < 1.5
+
+
 def test_w508_in_a_file_of_many_tasks_is_linear_time(tmp_path):
     """A file of many Tasks, each setting and using a parameter, is fast.
 
