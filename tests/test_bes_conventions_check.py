@@ -7,6 +7,9 @@ trailing whitespace, XML declaration), the file-level and per-family opt-out
 markers, the mustache-template skip, and main()'s exit codes.
 """
 
+import random
+import re
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -653,6 +656,74 @@ def test_w205_autofix_collapses(tmp_path):
     out, fixed = autofix(tmp_path, task(body="\necho hi\n\n\n\n"))
     assert any(code == "W205" for _, code, _ in fixed)
     assert "W205" not in codes(tmp_path, out, name="after.bes")
+
+
+# --- E215 and W205 read each close tag in linear time ----------------------
+
+# the patterns E215 and W205 were first written with
+CLOSE_REFERENCE_RE = re.compile(r"[ \t]*(?:\]\]>)?[ \t]*</ActionScript>")
+BLANKS_REFERENCE_RE = re.compile(
+    r"(\n)(?:[ \t]*\n){2,}([ \t]*(?:\]\]>)?[ \t]*</ActionScript>)"
+)
+CLOSE_PIECES = [
+    "\n", "\n", " ", "\t", "]]>", "</ActionScript>", "x", "\r\n", "]", ">",
+    "]]", "<", "\n\n\n",
+]  # fmt: skip
+
+
+def _close_reference(src):
+    """E215 and W205, checked and fixed with the patterns above."""
+    e215 = [
+        (checker._lineno(src, m.start()), m[0])
+        for m in CLOSE_REFERENCE_RE.finditer(src)
+        if m[0] not in ("]]></ActionScript>", "</ActionScript>")
+    ]
+    w205 = [checker._lineno(src, m.start()) for m in BLANKS_REFERENCE_RE.finditer(src)]
+    fixed_close = CLOSE_REFERENCE_RE.sub(
+        lambda m: "]]></ActionScript>" if "]]>" in m[0] else "</ActionScript>", src
+    )
+    fixed_blanks = BLANKS_REFERENCE_RE.sub(lambda m: m[1] + "\n" + m[2], src)
+    return e215, w205, fixed_close, fixed_blanks
+
+
+def test_close_tag_checks_match_their_first_patterns():
+    rng = random.Random(215)
+    for _ in range(5000):
+        src = "".join(rng.choice(CLOSE_PIECES) for _ in range(rng.randint(0, 14)))
+        e215, w205, fixed_close, fixed_blanks = _close_reference(src)
+        assert [line for line, _ in e215] == [
+            line for line, _code, _msg in checker.check_cdata_close(src)
+        ], src
+        assert w205 == [
+            line for line, _code, _msg in checker.check_actionscript_blank_lines(src)
+        ], src
+        new_src, fixed = checker.fix_cdata_close(src)
+        assert new_src == fixed_close and len(fixed) == len(e215), src
+        new_src, fixed = checker.fix_blank_lines(src)
+        assert new_src == fixed_blanks and len(fixed) == len(w205), src
+
+
+def _close_checks_seconds(src):
+    start = time.monotonic()
+    checker.check_cdata_close(src)
+    checker.fix_cdata_close(src)
+    checker.check_actionscript_blank_lines(src)
+    checker.fix_blank_lines(src)
+    return time.monotonic() - start
+
+
+def test_a_long_run_of_spaces_is_checked_in_linear_time():
+    """E215's pattern was cubic in a run of spaces anywhere in the file: one
+    of 2500 in a Description took bes-conventions-check 6 s, 5000 took 50 s.
+    """
+    src = task(description="a" + " " * 2000 + "!")
+    assert _close_checks_seconds(src) < 1
+
+
+def test_many_blank_lines_are_checked_in_linear_time():
+    """W205's pattern was quadratic in a run of blank lines anywhere."""
+    src = task(description="a" + "\n" * 8000 + "!")
+    assert _close_checks_seconds(src) < 1
 
 
 # --- W206 prefetch shape --------------------------------------------------
