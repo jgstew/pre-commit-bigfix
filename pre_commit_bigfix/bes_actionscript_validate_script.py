@@ -841,7 +841,10 @@ def _check_download_names(lines, first_line=1):
     E512 duplicate.
     """
     issues = []
-    producers = {}  # lowercased name -> [(lineno, if-branch path, fingerprint), ...]
+    # lowercased name -> {if-branch path: [first declaration, first whose
+    # fingerprint differs from it]}, each (lineno, fingerprint): a new
+    # declaration can only clash with one of those two (see produce)
+    producers = {}
     directories = set()  # lowercased __Download subdirectories copy/move fill
     knowable = True
     if_stack = []  # each entry: [if_id, branch_index]
@@ -859,31 +862,39 @@ def _check_download_names(lines, first_line=1):
         if not name:
             knowable = False
             return
-        path = current_path()
-        declarations = producers.setdefault(name, [])
-        for existing_lineno, existing_path, existing_fingerprint in declarations:
-            if not _co_executable(path, existing_path):
-                continue
-            if fingerprint is not None and fingerprint == existing_fingerprint:
-                # same name, same sha1/sha256/size -- mirror URLs for the
-                # identical file, not a real duplicate; whichever download
-                # succeeds satisfies both
-                continue
-            issues.append(
+        # only declarations on the same if-branch path can co-execute
+        # (_co_executable); paths are compared as keys, not one by one
+        path = tuple(sorted(current_path().items()))
+        declared = producers.setdefault(name, {}).get(path)
+        if declared is None:
+            producers[name][path] = [(lineno, fingerprint), None]
+            return
+        first, differing = declared
+        # the earlier declaration this clashes with is the first that is not
+        # the same file: same name and sha1/sha256/size is a mirror URL for
+        # the identical file, not a real duplicate, as whichever download
+        # succeeds satisfies both. With no fingerprint that is the first;
+        # with the first's, the first that differs from it
+        clash = (
+            differing if fingerprint is not None and fingerprint == first[1] else first
+        )
+        if differing is None and fingerprint != first[1]:
+            declared[1] = (lineno, fingerprint)
+        if clash is None:
+            return
+        issues.append(
+            (
+                lineno,
+                "E512",
                 (
-                    lineno,
-                    "E512",
-                    (
-                        f'duplicate download name "{name}" (first '
-                        f"declared on line {existing_lineno + first_line - 1}, and both "
-                        "can run in the same execution); the second "
-                        "declaration silently overwrites the first; add "
-                        f"`{DOWNLOAD_MARKER}` if intentional"
-                    ),
-                )
+                    f'duplicate download name "{name}" (first '
+                    f"declared on line {clash[0] + first_line - 1}, and both "
+                    "can run in the same execution); the second "
+                    "declaration silently overwrites the first; add "
+                    f"`{DOWNLOAD_MARKER}` if intentional"
+                ),
             )
-            break
-        declarations.append((lineno, path, fingerprint))
+        )
 
     for index, raw_line in enumerate(lines):
         lineno = index + 1
