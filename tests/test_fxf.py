@@ -1297,8 +1297,7 @@ def test_e1026_action_without_description():
     """A root's repository-site validation fails on it: NoSuchChildElement.
 
     Seen on a root (2026-12-17), though BES.xsd allows it (minOccurs=0): the
-    one item of the site with such an action failed, and items whose actions
-    lacked only SuccessCriteria did not.
+    site gathered once that action was given a Description, the only change.
     """
     raw, issues = fxf.bes_to_fxf(task(ActionLink=None), ITEM_PATH)
     assert [(i.code, i.line) for i in issues] == [("E1026", 11)]  # <DefaultAction>
