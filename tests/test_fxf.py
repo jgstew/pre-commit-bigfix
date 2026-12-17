@@ -1176,8 +1176,101 @@ def test_empty_category_always_written():
 
 def test_absent_optional_elements_write_no_header():
     _raw, item, _ancestors, _ = written(task())
-    for name in ("Source-Severity", "Source-ID", "Download-Size", "CVE", "SANS"):
+    for name in ("Source-Severity", "Source-ID", "CVE", "SANS"):
         assert item.header(f"X-Fixlet-{name}") is None, name
+
+
+# Header rules seen in a root's gathered FXF (2026-12-17), each pinned here.
+
+AFTER_DATE = b"<SourceReleaseDate>2026-12-09</SourceReleaseDate>\n"
+
+
+def with_fields(bes, fields):
+    """`bes` with `fields` (BES XML) after its SourceReleaseDate."""
+    assert bes.count(AFTER_DATE) == 1
+    return bes.replace(AFTER_DATE, AFTER_DATE + fields)
+
+
+def test_empty_sansid_writes_no_sans_header():
+    """A root writes no X-Fixlet-SANS for an empty SANSID; CVE stays."""
+    bes = with_fields(task(), b"<CVENames></CVENames>\n<SANSID></SANSID>\n")
+    raw, item, _ancestors, _ = written(bes)
+    assert item.header("X-Fixlet-SANS") is None
+    assert b"X-Fixlet-SANS" not in raw
+    assert item.header("X-Fixlet-CVE") == ""
+
+
+def test_sansid_with_a_value_is_written():
+    bes = with_fields(task(), b"<SANSID>S-1</SANSID>\n")
+    _raw, item, _ancestors, _ = written(bes)
+    assert item.header("X-Fixlet-SANS") == "S-1"
+
+
+@pytest.mark.parametrize("kind", ["Task", "Fixlet"])
+def test_item_without_download_size_writes_an_empty_header(kind):
+    """A root writes an empty X-Fixlet-Download-Size for a Task without one."""
+    raw, item, _ancestors, _ = written(as_kind(task(), kind))
+    assert item.header("X-Fixlet-Download-Size") == ""
+    assert b"\r\nX-Fixlet-Download-Size: \r\n" in raw
+
+
+def test_download_size_header_comes_after_the_release_date():
+    _raw, item, _ancestors, _ = written(task())
+    names = [h.name for h in item.headers]
+    assert "X-Fixlet-Download-Size" in names
+    assert names.index("X-Fixlet-Download-Size") == (
+        names.index("X-Fixlet-Source-Release-Date") + 1
+    )
+
+
+def test_download_size_with_a_value_is_written():
+    bes = with_fields(task(), b"<DownloadSize>42</DownloadSize>\n")
+    _raw, item, _ancestors, _ = written(bes)
+    assert item.header_all("X-Fixlet-Download-Size") == ["42"]
+
+
+def test_analysis_without_download_size_writes_no_header():
+    bes = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<BES>\n<Analysis>\n'
+        "<Title>Example</Title>\n<Description>x</Description>\n"
+        "<Relevance>true</Relevance>\n<Source>Internal</Source>\n"
+        '<Property Name="P" ID="1">true</Property>\n</Analysis>\n</BES>\n'
+    ).encode()
+    _raw, item, _ancestors, _ = written(bes)
+    assert item.header("X-Fixlet-Download-Size") is None
+
+
+LOCKED = (
+    b'<SuccessCriteria Option="OriginalRelevance"></SuccessCriteria>\n'
+    b"<SuccessCriteriaLocked>true</SuccessCriteriaLocked>\n"
+)
+
+
+def locked_task():
+    return task().replace(
+        b"]]></ActionScript>\n</DefaultAction>",
+        b"]]></ActionScript>\n" + LOCKED + b"</DefaultAction>",
+    )
+
+
+def test_success_criteria_locked_is_not_written():
+    """A root drops it: neither its gathered FXF nor its REST export has it."""
+    raw, item, _ancestors, _ = written(locked_task())
+    assert b"Locked" not in raw
+    assert 'Option="OriginalRelevance"' in item.header("SuccessCriteria")
+
+
+def test_success_criteria_locked_alone_writes_no_success_criteria_header():
+    bes = locked_task().replace(LOCKED.split(b"\n")[0] + b"\n", b"")
+    _raw, item, _ancestors, _ = written(bes)
+    assert item.header("SuccessCriteria") is None
+
+
+def test_round_trip_reports_success_criteria_locked_as_lost():
+    """A real loss: the lock on the criteria is gone once gathered."""
+    issues = fxf.check_bes_round_trip(locked_task(), ITEM_PATH)
+    assert [i.code for i in issues] == ["E1025"]
+    assert "SuccessCriteriaLocked" in issues[0].message
 
 
 def test_domain_is_dropped():
