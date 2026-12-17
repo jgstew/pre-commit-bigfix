@@ -925,6 +925,23 @@ def test_description_tag_searches_match_their_first_patterns():
 
 
 @pytest.mark.parametrize(
+    "text",
+    [
+        '<script onload="x">',  # both start at 0: `<script` is tried first
+        "<a href=x> <b onclick=x",  # the second tag, after a `>`
+        "<a <b onclick=x>",  # the first `<` of a stretch reaches it too
+        "<p> x onclick=y",  # outside any tag
+        "<iframe src=x <script src=//e>",
+        "<iframe> <link href='https://e'> ActiveXObject",
+        "fetch (x) <script src=//e>",
+    ],
+)
+def test_description_tag_search_examples(text):
+    assert _span(hook._script_match(text)) == _span(SCRIPT_REFERENCE_RE.search(text))
+    assert _span(hook._remote_match(text)) == _span(REMOTE_REFERENCE_RE.search(text))
+
+
+@pytest.mark.parametrize(
     "description",
     ["<" * 40000, "<p " * 20000, "<script " * 12000, "<!--" * 15000],
     ids=["lt", "open-tag", "open-script", "open-comment"],
