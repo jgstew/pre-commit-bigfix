@@ -807,10 +807,13 @@ def _build_bes(item, ancestors, kind):
     for relevance in _own_relevance(item, ancestors):
         _text(content, "Relevance", relevance)
     for header, element in HEADER_ELEMENTS:
-        # The first value that is not empty: an empty header is an absent
-        # field, and a MIMEField named like the header (W1021) comes after it.
+        # The last value that is not empty, as a root reads a repeated header
+        # (seen: a MIMEField named like the header, W1021, which comes after
+        # it, wins). An empty header is an absent field, so it never wins.
         values = item.header_all(header)
-        value = next((v for v in values if v != ""), values[0] if values else None)
+        value = next(
+            (v for v in reversed(values) if v != ""), values[0] if values else None
+        )
         if value is None or (value == "" and element in OMIT_WHEN_EMPTY):
             continue
         if element == "SourceReleaseDate":
@@ -1090,9 +1093,12 @@ ACTION_XML_HEADERS = (
     ("ActionSettings", "ActionSettings", ("Settings", "SettingsLocks")),
     ("SuccessCriteria", "ActionSuccessCriteria", ("SuccessCriteria",)),
 )
-# Item types a root writes an empty X-Fixlet-Download-Size for when they have
-# no DownloadSize (seen for Tasks and a Baseline; a Fixlet has a Task's fields).
-EMPTY_DOWNLOAD_SIZE_TYPES = frozenset({"Fixlet", "Task", "Baseline"})
+# Item types a root writes an empty header for when they lack one of
+# EMPTY_HEADER_ELEMENTS. Seen: X-Fixlet-Download-Size for Tasks and a
+# Baseline, X-Fixlet-Source-Severity for Tasks; the rest are assumed (a
+# Fixlet has a Task's fields). An Analysis gets neither header.
+EMPTY_HEADER_TYPES = frozenset({"Fixlet", "Task", "Baseline"})
+EMPTY_HEADER_ELEMENTS = frozenset({"DownloadSize", "SourceSeverity"})
 # Item types bes_to_fxf writes: those fxf_to_bes rebuilds, and Baselines.
 WRITTEN_TYPES = CONVERTED_TYPES | {"Baseline"}
 # What a root trims from a Description's ends (seen: spaces and line breaks;
@@ -1351,7 +1357,7 @@ def _object_lines(content, path):
     for element, header in ELEMENT_HEADERS:
         found = content.find(element)
         if found is None:
-            if element == "DownloadSize" and content.tag in EMPTY_DOWNLOAD_SIZE_TYPES:
+            if element in EMPTY_HEADER_ELEMENTS and content.tag in EMPTY_HEADER_TYPES:
                 headers.append((header, ""))
             continue
         value = found.text or ""
@@ -1374,11 +1380,17 @@ def _object_lines(content, path):
     collection = content.find("BaselineComponentCollection")
     if baseline and collection is not None:
         headers.append(("componentsxml", _components_xml(collection)))
-    headers += [
-        (m.findtext("Name"), m.findtext("Value") or "")
-        for m in content.findall("MIMEField")
-        if (m.findtext("Name") or "").lower() not in ITEM_HEADERS
-    ]
+    # A root writes MIMEFields in name order ("mimefield-order"); that case
+    # does not count is assumed. The sort is stable: fields of one name keep
+    # their order.
+    headers += sorted(
+        (
+            (m.findtext("Name") or "", m.findtext("Value") or "")
+            for m in content.findall("MIMEField")
+            if (m.findtext("Name") or "").lower() not in ITEM_HEADERS
+        ),
+        key=lambda field: field[0].lower(),
+    )
     boundary = f"F{fixlet_id}"
     headers += [
         ("X-Fixlet-Type", content.tag),
@@ -1613,7 +1625,7 @@ def _writer_issues(content):
         elif name.lower() in FIELD_HEADERS:
             element = FIELD_HEADERS[name.lower()]
             also = (
-                " (which this item also has)"
+                f", replacing the {element} this item also has"
                 if content.find(element) is not None
                 else ""
             )
@@ -1622,7 +1634,8 @@ def _writer_issues(content):
                     mime.sourceline,
                     "W1021",
                     f"MIMEField {name} has the name of the FXF header for "
-                    f"{element}{also}: gathered, it is read as the item's {element}",
+                    f"{element}: gathered, it is read as the item's {element}"
+                    f"{also}, and the MIMEField is gone",
                 )
             )
     for element in content.iter():
@@ -1732,8 +1745,11 @@ KNOWN_LOSSY = {
     "schema-default": "an ActionScript with no MIMEType compares as "
     f"{DEFAULT_SCRIPT_TYPE}, BES.xsd's default, which FXF writes out",
     "mimefield-header-name": "a MIMEField named like a field's FXF header "
-    "compares as that field, if the item has none; one named like any other "
-    "FXF header is left out (W1021 and E1020 report them)",
+    "compares as that field, replacing the item's own unless the MIMEField is "
+    "empty (a root reads the last header); one named like any other FXF "
+    "header is left out (W1021 and E1020 report them)",
+    "mimefield-order": "MIMEFields compare in name order, case not counting "
+    "(a root writes them sorted by name); fields of one name keep their order",
     # FXF -> BES -> FXF
     "fxf-header-order": "the order of an item's headers",
     "fxf-structure": "boundaries, MIME-Version, and Content-Type parameters",
@@ -1787,6 +1803,7 @@ def _normalize_object(content, path):
     The element is folded in place.
     """
     _fold_header_mimefields(content)
+    _sort_mimefields(content)
     for script in content.iter("ActionScript"):
         if script.get("MIMEType") is None:  # "schema-default"
             script.set("MIMEType", DEFAULT_SCRIPT_TYPE)
@@ -1812,21 +1829,33 @@ def _child_paths(parent, prefix):
 def _fold_header_mimefields(content):
     """Apply "mimefield-header-name": fold MIMEFields named like FXF headers.
 
-    One named like a field's header becomes that field when the field is
-    absent or empty, as the FXF reads back; otherwise, and for one named like
-    a header of the item itself, it is dropped (W1021, E1020 report them).
+    One named like a field's header that is not empty becomes that field,
+    replacing the item's own, as the FXF reads back (its header comes after
+    the field's, and the last value that is not empty wins). An empty one,
+    and one named like a header of the item itself, is dropped (W1021 and
+    E1020 report them).
     """
     for mime in content.findall("MIMEField"):
         name = (mime.findtext("Name") or "").lower()
         if name not in STRUCTURAL_HEADERS:
             continue
         element = FIELD_HEADERS.get(name)
-        if element is not None and not (content.findtext(element) or ""):
+        if element is not None and (mime.findtext("Value") or ""):
             target = content.find(element)
             if target is None:
                 target = etree.SubElement(content, element)
             target.text = mime.findtext("Value")
         content.remove(mime)
+
+
+def _sort_mimefields(content):
+    """Apply "mimefield-order": put MIMEFields in name order, case not counting.
+
+    Paths count same-tag siblings only, so moving them to the end is enough.
+    """
+    fields = content.findall("MIMEField")
+    for mime in sorted(fields, key=lambda m: (m.findtext("Name") or "").lower()):
+        content.append(mime)
 
 
 def _elements(parent):
@@ -1933,10 +1962,24 @@ def _canonical_item(item, ancestors):
     part_ids = {part.header("Content-id") for part in item.parts}
     html_part = next((p for p in item.parts if p.content_type == "text/html"), None)
     url_link = html_part is not None and _has_url_link(html_part.body)
+    # A repeated field header reads back as its last value (see fxf_to_bes):
+    # that value compares as the field, and any other as `Name [n]`, n its
+    # place among the field's headers, so a difference names the lost one.
+    field_values = {}
+    for header in item.headers:
+        if header.name.lower() in FIELD_HEADERS and header.value != "":
+            field_values.setdefault(header.name.lower(), []).append(header.value)
+    field_seen = {}
     for header in item.headers:
         name = header.name.lower()
         if name in UNCOMPARED_HEADERS or header.value == "":
             continue
+        if name in FIELD_HEADERS:
+            field_seen[name] = field_seen.get(name, 0) + 1
+            if header.value != field_values[name][-1]:
+                label = CANONICAL_HEADER_NAMES.get(name, header.name)
+                found[f"header {label} [{field_seen[name]}]"] = header.value
+                continue
         if name in ACTION_XML_HEADER_NAMES:
             key, value = _canonical_action_xml(
                 ACTION_XML_HEADER_NAMES[name], header.value
