@@ -1147,6 +1147,10 @@ def build_site_fxf(source_dir, top):
     folder) and, optionally, site.xml. Returns (bytes, [(path, issue)]), or
     (None, []) when `top` holds no .bes file, as a root publishes no FXF for
     a folder of only digest.xml. Raises ValueError without a BesFileDir.
+
+    As a root does, digests are numbered across the site: the top folders
+    holding .bes files are taken in name order, so `top`'s numbers follow
+    those of the folders before it.
     """
     source_dir = Path(source_dir)
     config = source_dir / "siteConfig.xml"
@@ -1155,9 +1159,16 @@ def build_site_fxf(source_dir, top):
         content = etree.parse(str(config), _XML_PARSER).findtext("BesFileDir")
     if not content or not content.strip():
         raise ValueError(f"{config} names no BesFileDir")
-    folder = source_dir / content.strip() / top
+    content_dir = source_dir / content.strip()
+    folder = content_dir / top
     if not _has_bes(folder):
         return None, []
+    # digests the site's earlier FXFs number first
+    start = sum(
+        _digest_count(other)
+        for other in content_dir.iterdir()
+        if other.name < top and _has_bes(other)
+    )
     site_xml = source_dir / "site.xml"
     relevance = []
     if site_xml.is_file():
@@ -1166,7 +1177,8 @@ def build_site_fxf(source_dir, top):
             for r in etree.parse(str(site_xml), _XML_PARSER).findall("Relevance")
         ]
     issues = []
-    return _encode(_folder_lines(folder, top, relevance, issues)([0])), issues
+    lines = _folder_lines(folder, top, relevance, issues, top=True)([start])
+    return _encode(lines), issues
 
 
 def _has_bes(folder):
@@ -1175,8 +1187,42 @@ def _has_bes(folder):
     )
 
 
-def _folder_lines(folder, name, relevance, issues):
-    """A function of the digest counter giving the lines of `folder`'s digest."""
+def _digest_count(folder):
+    """How many digests `folder` (which holds .bes files) is written as."""
+    return 1 + sum(_digest_count(sub) for sub in folder.iterdir() if _has_bes(sub))
+
+
+def _digest_settings(folder):
+    """The relevance and period header lines a folder's digest.xml gives.
+
+    Returns (relevance list, period lines); a folder without digest.xml, or a
+    digest.xml without periods, keeps DIGEST_PERIODS.
+    """
+    path = folder / "digest.xml"
+    if not path.is_file():
+        return [], DIGEST_PERIODS
+    digest = etree.parse(str(path), _XML_PARSER).getroot()
+    periods = list(DIGEST_PERIODS)
+    for index, element in enumerate(
+        ("DigestRelevanceEvaluationPeriod", "ChildEvaluationPeriod")
+    ):
+        value = (digest.findtext(element) or "").strip()
+        if value:
+            name = periods[index].split(":", 1)[0]
+            periods[index] = f"{name}: {iso_to_period(value) or value}"
+    return [r.text or "" for r in digest.findall("Relevance")], tuple(periods)
+
+
+def _folder_lines(folder, name, relevance, issues, top=False):
+    """A function of the digest counter giving the lines of `folder`'s digest.
+
+    A sub-folder's digest.xml gives its relevance and periods (a top
+    folder's is not applied: no root output shows one). As a root writes
+    them, sub-digests come before the folder's own items.
+    """
+    periods = DIGEST_PERIODS
+    if not top:
+        relevance, periods = _digest_settings(folder)
 
     def item(path):
         def render(_counter):
@@ -1191,9 +1237,9 @@ def _folder_lines(folder, name, relevance, issues):
         key=_item_order,
     )
     folders = sorted((p for p in folder.iterdir() if _has_bes(p)), key=lambda p: p.name)
-    entries = [item(p) for p in files]
-    entries += [_folder_lines(sub, sub.name, None, issues) for sub in folders]
-    return lambda counter: _digest_lines(name, relevance, entries, counter)
+    entries = [_folder_lines(sub, sub.name, None, issues) for sub in folders]
+    entries += [item(p) for p in files]
+    return lambda counter: _digest_lines(name, relevance, entries, counter, periods)
 
 
 def _item_order(path):
@@ -1201,7 +1247,7 @@ def _item_order(path):
     return (0, int(prefix.group(1)), path.name) if prefix else (1, 0, path.name)
 
 
-def _digest_lines(name, relevance, entries, counter):
+def _digest_lines(name, relevance, entries, counter, periods=DIGEST_PERIODS):
     """Lines of one digest; `entries` are functions of the counter giving lines.
 
     A digest takes its number when it starts, before its children, so the
@@ -1213,7 +1259,7 @@ def _digest_lines(name, relevance, entries, counter):
     lines = ["MIME-Version: 1.0", f"Subject: {name}"]
     lines += [f"X-Relevant-When: {_flat(r).strip()}" for r in relevance or ()]
     lines += [
-        *DIGEST_PERIODS,
+        *periods,
         f'Content-Type: multipart/digest; boundary="{boundary}"',
         "",
     ]
