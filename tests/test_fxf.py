@@ -1830,6 +1830,10 @@ FXF_RULES = {
             ),
         ),
     ),
+    "fxf-action-part-line-break": (
+        (MIN, minimal_with(b"// nothing\r\n--F7--", b"// nothing\r\n\r\n--F7--")),
+        (MIN, minimal_with(b"// nothing\r\n--F7--", b"// nothing \r\n\r\n--F7--")),
+    ),
     "fxf-empty-is-absent": (
         (MIN, minimal_with(b"X-Fixlet-Category: \r\n", b"")),
         (MIN, minimal_with(b"X-Fixlet-Category: ", b"X-Fixlet-Category: A")),

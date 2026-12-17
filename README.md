@@ -1082,11 +1082,15 @@ unexpected change is still `E1025`):
 - `header-whitespace`: a header field loses leading whitespace, relevance surrounding whitespace
 - `period-form`: an EvaluationPeriod compares as a duration (PT90M = PT1H30M)
 - `charset`: a character windows-1252 cannot hold compares as '?' (E1022 and W1020 report it)
+- `description-whitespace`: a Description loses its leading and trailing whitespace (a root trims it)
+- `action-script-line-break`: an action script compares without line breaks at its end (a root ends all but an item's last action part with a blank line, which its REST export keeps)
+- `property-comments`: /* */ comments in Property relevance are removed (a root removes them; the relevance is unchanged)
 - `schema-default`: an ActionScript with no MIMEType compares as application/x-Fixlet-Windows-Shell, BES.xsd's default, which FXF writes out
 - `mimefield-header-name`: a MIMEField named like a field's FXF header compares as that field, if the item has none; one named like any other FXF header is left out (W1021 and E1020 report them)
 - `fxf-header-order`: the order of an item's headers
 - `fxf-structure`: boundaries, MIME-Version, and Content-Type parameters
 - `fxf-inherited-relevance`: relevance an item repeats from its folders
+- `fxf-action-part-line-break`: an action part's body compares without line breaks at its end (a root ends all but an item's last action part with a blank line, and that line reads back into the action script)
 - `fxf-empty-is-absent`: a header with no value equals an absent one
 - `fxf-date-form`: a release date compares as a date (12/16/2026 = 16 Dec 2026)
 - `fxf-period-form`: a property period compares as a duration (1 day = 24:0:0)

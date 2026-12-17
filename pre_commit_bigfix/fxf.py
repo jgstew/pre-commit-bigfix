@@ -1318,7 +1318,8 @@ def _object_lines(content, path):
     lines += ["", f"--{boundary}", "Content-Type: text/html; charset=us-ascii", ""]
     lines.append(
         "<!-- StartBESFixletMessage -->"
-        f"{_flat(content.findtext('Description'))}<!-- EndBESFixletMessage -->"
+        f"{_flat(content.findtext('Description')).strip(' ')}"
+        "<!-- EndBESFixletMessage -->"
     )
     lines.append("<!-- StartFixletButtonArea -->")
     if content.tag == "Analysis":
@@ -1338,7 +1339,7 @@ def _object_lines(content, path):
     if content.tag == "Analysis":
         lines += _analysis_template_lines(content, fixlet_id, boundary)
     else:
-        for action in actions:
+        for number, action in enumerate(actions, 1):
             # BES.xsd requires an ActionScript, but the writer does not
             # depend on it: bes-schema-validate reports a missing one.
             script = action.find("ActionScript")
@@ -1352,6 +1353,8 @@ def _object_lines(content, path):
                 "",
             ]
             lines += _body_lines(script.text)
+            if number < len(actions):
+                lines.append("")  # a root ends all but the last with a blank line
     lines.append(f"--{boundary}--")
     return lines, issues
 
@@ -1378,9 +1381,35 @@ def _analysis_template_lines(content, fixlet_id, boundary):
             lines.append(
                 f"X-Relevance-Evaluation-Period: {iso_to_period(period) or period}"
             )
-        lines += ["", *_body_lines(prop.text)]
+        lines += ["", *_body_lines(strip_relevance_comments(prop.text))]
     lines.append(f"--{inner}--")
     return lines
+
+
+# A string literal (kept whole) or a /* */ comment, in relevance.
+_COMMENT_OR_STRING_RE = re.compile(r'"[^"]*"|/\*.*?\*/', re.DOTALL)
+
+
+def strip_relevance_comments(text):
+    """Remove /* */ comments from relevance, as a root does in Property text.
+
+    Each comment becomes one space, and the text is then trimmed; text with
+    no whole comment is returned as is. A comment inside a string is kept
+    (no root output shows that case).
+    """
+    text = text or ""
+    if "/*" not in text:
+        return text
+    found = []
+
+    def replace(match):
+        if match.group().startswith('"'):
+            return match.group()
+        found.append(match)
+        return " "
+
+    stripped = _COMMENT_OR_STRING_RE.sub(replace, text)
+    return stripped.strip() if found else text
 
 
 def _body_lines(text):
@@ -1565,6 +1594,13 @@ KNOWN_LOSSY = {
     "period-form": "an EvaluationPeriod compares as a duration (PT90M = PT1H30M)",
     "charset": "a character windows-1252 cannot hold compares as '?' (E1022 and "
     "W1020 report it)",
+    "description-whitespace": "a Description loses its leading and trailing "
+    "whitespace (a root trims it)",
+    "action-script-line-break": "an action script compares without line breaks "
+    "at its end (a root ends all but an item's last action part with a blank "
+    "line, which its REST export keeps)",
+    "property-comments": "/* */ comments in Property relevance are removed "
+    "(a root removes them; the relevance is unchanged)",
     "schema-default": "an ActionScript with no MIMEType compares as "
     f"{DEFAULT_SCRIPT_TYPE}, BES.xsd's default, which FXF writes out",
     "mimefield-header-name": "a MIMEField named like a field's FXF header "
@@ -1574,6 +1610,9 @@ KNOWN_LOSSY = {
     "fxf-header-order": "the order of an item's headers",
     "fxf-structure": "boundaries, MIME-Version, and Content-Type parameters",
     "fxf-inherited-relevance": "relevance an item repeats from its folders",
+    "fxf-action-part-line-break": "an action part's body compares without line "
+    "breaks at its end (a root ends all but an item's last action part with a "
+    "blank line, and that line reads back into the action script)",
     "fxf-empty-is-absent": "a header with no value equals an absent one",
     "fxf-date-form": "a release date compares as a date (12/16/2026 = 16 Dec 2026)",
     "fxf-period-form": "a property period compares as a duration (1 day = 24:0:0)",
@@ -1678,8 +1717,12 @@ def _flatten(element, path, found, flat=False):
         text = _flat(text)
     if element.tag in HEADER_TEXT_ELEMENTS:
         text = text.lstrip(" \t")
-    elif element.tag == "Relevance":
+    elif element.tag in ("Relevance", "Description"):  # "description-whitespace"
         text = text.strip()
+    elif element.tag == "ActionScript":  # "action-script-line-break"
+        text = text.rstrip("\r\n")
+    elif element.tag == "Property":  # "property-comments"
+        text = strip_relevance_comments(text)
     if text:
         found[path] = text
 
@@ -1803,7 +1846,8 @@ def _canonical_item(item, ancestors):
                 found[f"{key} body"] = prop.body
             continue
         found[f"part {content_id} type"] = part.content_type
-        found[f"part {content_id} body"] = part.body
+        # "fxf-action-part-line-break"
+        found[f"part {content_id} body"] = part.body.rstrip("\r\n")
     for content_id, text in links.items():
         if content_id not in templates:
             found[f"link {content_id}"] = " | ".join(text)
