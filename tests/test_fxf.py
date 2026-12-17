@@ -1563,6 +1563,161 @@ def test_newline_outside_relevance_strings_is_fine():
     assert issues == []
 
 
+# Site rules seen in a root's gathered FXFs (2026-12-17), each pinned here.
+
+
+def make_site(tmp_path, files):
+    """A repository site checkout; `files` maps paths under Content to bytes."""
+    (tmp_path / "siteConfig.xml").write_text(
+        "<SiteConfig><BesFileDir>Content</BesFileDir></SiteConfig>"
+    )
+    for name, data in files.items():
+        path = tmp_path / "Content" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return tmp_path
+
+
+def digest_xml(relevance=None, period=None, child_period=None):
+    parts = ['<?xml version="1.0" encoding="UTF-8"?>\n<Digest>\n']
+    if relevance is not None:
+        parts.append(f"  <Relevance>{relevance}</Relevance>\n")
+    if period is not None:
+        parts.append(
+            f"  <DigestRelevanceEvaluationPeriod>{period}</DigestRelevanceEvaluationPeriod>\n"
+        )
+    if child_period is not None:
+        parts.append(
+            f"  <ChildEvaluationPeriod>{child_period}</ChildEvaluationPeriod>\n"
+        )
+    parts.append("</Digest>\n")
+    return "".join(parts).encode()
+
+
+def digests(raw):
+    """Every digest of an FXF, in document order."""
+    found = []
+
+    def walk(part):
+        found.append(part)
+        for child in part.children:
+            if child.content_type == "message/rfc822" and child.inner is not None:
+                child = child.inner
+            if child.content_type == "multipart/digest":
+                walk(child)
+
+    walk(fxf.parse_fxf(raw).root)
+    return found
+
+
+def item_ids(raw):
+    return [i.header("X-Fixlet-ID") for i, _a in fxf.parse_fxf(raw).walk_items()]
+
+
+def test_subfolders_come_before_a_folders_own_items(tmp_path):
+    """A root writes a folder's sub-digests first, then its own items."""
+    site = make_site(
+        tmp_path,
+        {"Top/1 A.bes": task(), "Top/Sub/2 B.bes": task(), "Top/3 C.bes": task()},
+    )
+    built, _issues = fxf.build_site_fxf(site, "Top")
+    assert item_ids(built) == ["2", "1", "3"]
+    assert [d.header("Subject") for d in digests(built)] == ["Top", "Sub"]
+
+
+def test_digest_xml_sets_its_folders_relevance_and_periods(tmp_path):
+    site = make_site(
+        tmp_path,
+        {
+            "Top/Sub/2 B.bes": task(),
+            "Top/Sub/digest.xml": digest_xml(
+                "windows of operating system", "PT15M", "PT1H"
+            ),
+        },
+    )
+    built, issues = fxf.build_site_fxf(site, "Top")
+    assert issues == []
+    sub = digests(built)[1]
+    assert [(h.name, h.value) for h in sub.headers][:5] == [
+        ("MIME-Version", "1.0"),
+        ("Subject", "Sub"),
+        ("X-Relevant-When", "windows of operating system"),
+        ("X-Relevance-Evaluation-Period", "0:15:0"),
+        ("X-Relevance-Child-Evaluation-Period", "1:0:0"),
+    ]
+    assert fxf.validate_fxf(built) == []
+
+
+def test_digest_xml_relevance_is_flattened_and_stripped(tmp_path):
+    site = make_site(
+        tmp_path,
+        {
+            "Top/Sub/2 B.bes": task(),
+            "Top/Sub/digest.xml": digest_xml("\n  a\n  OR b\n"),
+        },
+    )
+    built, _issues = fxf.build_site_fxf(site, "Top")
+    assert digests(built)[1].header_all("X-Relevant-When") == ["a   OR b"]
+
+
+def test_digest_xml_without_periods_keeps_the_default_periods(tmp_path):
+    site = make_site(
+        tmp_path, {"Top/Sub/2 B.bes": task(), "Top/Sub/digest.xml": digest_xml("true")}
+    )
+    built, _issues = fxf.build_site_fxf(site, "Top")
+    sub = digests(built)[1]
+    assert sub.header("X-Relevance-Evaluation-Period") == "0:0:1"
+    assert sub.header("X-Relevance-Child-Evaluation-Period") == "0:0:1"
+
+
+def test_a_top_folders_digest_xml_is_not_applied(tmp_path):
+    """A choice: no root output shows a top folder with a digest.xml."""
+    site = make_site(
+        tmp_path, {"Top/1 A.bes": task(), "Top/digest.xml": digest_xml("false", "PT1H")}
+    )
+    built, _issues = fxf.build_site_fxf(site, "Top")
+    top = digests(built)[0]
+    assert top.header_all("X-Relevant-When") == []
+    assert top.header("X-Relevance-Evaluation-Period") == "0:0:1"
+
+
+def test_a_folder_of_only_digest_xml_writes_no_digest(tmp_path):
+    site = make_site(
+        tmp_path,
+        {
+            "Top/Empty/digest.xml": digest_xml("true"),
+            "Top/Sub/2 B.bes": task(),
+        },
+    )
+    built, _issues = fxf.build_site_fxf(site, "Top")
+    assert [(d.header("Subject"), d.boundary) for d in digests(built)] == [
+        ("Top", "D1D"),
+        ("Sub", "D2D"),
+    ]
+
+
+def test_digest_numbers_run_across_the_site_in_folder_order(tmp_path):
+    """A root numbers digests across all of a site's FXFs, folder by folder.
+
+    Seen: Fixtures.fxf used D1D-D6D and Universal.fxf then began at D7D.
+    """
+    site = make_site(
+        tmp_path,
+        {
+            "Fixtures/101 A.bes": task(),
+            "Fixtures/Analyses/104 B.bes": task(),
+            "Fixtures/Tasks/102 C.bes": task(),
+            "Fixtures/OnlyDigest/digest.xml": digest_xml("true"),
+            "superseded/digest.xml": digest_xml("true"),
+            "Universal/Analyses/1 D.bes": task(),
+        },
+    )
+    fixtures, _ = fxf.build_site_fxf(site, "Fixtures")
+    universal, _ = fxf.build_site_fxf(site, "Universal")
+    assert [d.boundary for d in digests(fixtures)] == ["D1D", "D2D", "D3D"]
+    assert [d.boundary for d in digests(universal)] == ["D4D", "D5D"]
+
+
 def test_build_site_skips_folders_with_no_content(tmp_path):
     (tmp_path / "siteConfig.xml").write_text(
         "<SiteConfig><BesFileDir>Content</BesFileDir></SiteConfig>"
