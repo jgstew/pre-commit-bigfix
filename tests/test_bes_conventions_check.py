@@ -2599,6 +2599,89 @@ def test_short_circuit_only_at_the_top_level(tmp_path, relevance):
     assert "E212" not in got and "W212" not in got
 
 
+def _relevance_literal_reference(value):
+    """The first E212/W212 literal check: rescan the whole text per paren layer."""
+    value = checker.RELEVANCE_COMMENT_RE.sub(" ", value).strip()
+    while value.startswith("(") and value.endswith(")"):
+        depth = 0
+        for index, char in enumerate(value):
+            depth += {"(": 1, ")": -1}.get(char, 0)
+            if depth == 0 and index < len(value) - 1:
+                return value.lower()
+        value = value[1:-1].strip()
+    return value.lower()
+
+
+def _top_level_operands_reference(value, keyword):
+    """The first top-level split: unwrap one paren layer per whole-text pass."""
+    text = checker.RELEVANCE_COMMENT_RE.sub(" ", value).strip()
+    while _relevance_literal_reference(text) != text.lower():
+        text = text.strip()[1:-1].strip()
+    operands, depth, quoted, start = [], 0, False, 0
+    pattern = re.compile(r"\s" + keyword + r"\s", re.IGNORECASE)
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == '"':
+            quoted = not quoted
+        elif not quoted and char == "(":
+            depth += 1
+        elif not quoted and char == ")":
+            depth -= 1
+        elif not quoted and not depth:
+            match = pattern.match(text, index)
+            if match:
+                operands.append(text[start:index])
+                index = start = match.end()
+                continue
+        index += 1
+    operands.append(text[start:])
+    return operands
+
+
+# `\u0130` lowercases to two characters and `\u03a3` by its context
+RELEVANCE_PIECES = ["(", "(", ")", ")", " ", "\t", "x", "TRUE", "false", " or ",
+                    " AND ", '"', "/*", "*/", "\u0130", "\u03a3"]  # fmt: skip
+
+
+def test_relevance_parens_unwrap_as_their_first_scan_did():
+    rng = random.Random(212)
+    for _ in range(5000):
+        value = "".join(rng.choice(RELEVANCE_PIECES) for _ in range(rng.randint(0, 14)))
+        assert checker._relevance_literal(value) == _relevance_literal_reference(value)
+        for keyword in ("or", "and"):
+            expected = _top_level_operands_reference(value, keyword)
+            assert checker._top_level_operands(value, keyword) == expected
+
+
+@pytest.mark.parametrize(
+    "value, literal",
+    [
+        ("((TRUE))", "true"),
+        ("( ( true ) )", "true"),
+        ("(true) and (false)", "(true) and (false)"),
+        ("((x)", "(x"),
+        ("(x))", "(x))"),
+        ("(()", "("),
+        ("((x) (y))", "(x) (y)"),
+        ('("(")', '"("'),
+        ("(/* ) */ true)", "true"),
+        ("()", ""),
+    ],
+)
+def test_relevance_literal_examples(value, literal):
+    assert checker._relevance_literal(value) == literal
+
+
+def test_deeply_parenthesized_relevance_is_checked_in_linear_time(tmp_path):
+    depth = 600
+    relevance = "(" * depth + 'true or exists file "/x"' + ")" * depth
+    started = time.monotonic()
+    got = codes(tmp_path, task(relevance=f"<![CDATA[{relevance}]]>"))
+    assert time.monotonic() - started < 1
+    assert "E212" in got
+
+
 # --- Tier 1 auto-fixes: E200 E201 E202/E216 E209 E219 W216 W220 ------------
 
 
