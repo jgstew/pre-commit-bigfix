@@ -527,6 +527,8 @@ _ACTION_PARAMETER_QUERY_NAME_RE = re.compile(
 # "name"` reference: testing whether the parameter was supplied from outside
 # the script, not reading its value
 _EXISTS_BEFORE_RE = re.compile(r"\bexists\s*\(?\s*$", re.IGNORECASE)
+# its last word, which _exists_before matches at the end of the text
+_EXISTS_WORD_RE = re.compile(r"\bexists", re.IGNORECASE)
 _PARAMETER_RE = re.compile(r"^parameter\b", re.IGNORECASE)
 # a `parameter "name" = ...` assignment; the value is everything after `=`
 _PARAMETER_ASSIGN_RE = re.compile(r'^parameter\s+"([^"]+)"\s*=', re.IGNORECASE)
@@ -1020,6 +1022,26 @@ def _check_download_names(lines, first_line=1):
     return issues
 
 
+def _exists_before(text, end):
+    """Whether _EXISTS_BEFORE_RE finds `exists (` ending `text[:end]`.
+
+    It is read back from `end` (whitespace, one `(`, whitespace, then the
+    word) rather than searched for along the text: every reference on a
+    line searching all of the line before it is quadratic in references.
+    """
+    end = _skip_space_back(text, end)
+    if end and text[end - 1] == "(":
+        end = _skip_space_back(text, end - 1)
+    return end >= 6 and bool(_EXISTS_WORD_RE.match(text, end - 6, end))
+
+
+def _skip_space_back(text, end):
+    """Move `end` back over the whitespace (what `\\s` matches) before it."""
+    while end and text[end - 1].isspace():
+        end -= 1
+    return end
+
+
 def _check_parameters(lines, first_line=1):
     """Check `parameter "name" = ...` assignments and references.
 
@@ -1115,7 +1137,7 @@ def _check_parameters(lines, first_line=1):
         assign_match = _PARAMETER_ASSIGN_RE.match(stripped)
         scan_from = assign_match.end() if assign_match else 0
         for match in _PARAMETER_REF_RE.finditer(stripped, scan_from):
-            if _EXISTS_BEFORE_RE.search(stripped[: match.start()]):
+            if _exists_before(stripped, match.start()):
                 continue  # `exists parameter "x"`: a presence test, not a read
             deferred_refs.append((lineno, match.group(1)))
 
@@ -2637,7 +2659,7 @@ def _check_lone_parameters(bodies, document):
             for match in _PARAMETER_REF_RE.finditer(
                 stripped, assign.end() if assign else 0
             ):
-                if _EXISTS_BEFORE_RE.search(stripped[: match.start()]):
+                if _exists_before(stripped, match.start()):
                     continue
                 name = match.group(1)
                 if name.lower() in _BUILTIN_ACTION_PARAMETERS:
