@@ -1064,7 +1064,7 @@ changes a file.
 | `E1026` | an action with no `Description`, which BES.xsd allows but on which a root's repository-site validation fails ("class NoSuchChildElement", seen on a root: the site gathered once that action was given a Description) |
 | `W1000` | bare LF line endings (every FXF the platform writes uses CRLF) |
 | `W1020` | a character windows-1252 cannot hold, in the Description (HCL documents such characters as allowed only there; how a root writes them is not confirmed) |
-| `W1021` | a MIMEField named like a field's FXF header (`x-fixlet-source`): gathered, it is read as that field |
+| `W1021` | a MIMEField named like a field's FXF header (`x-fixlet-source`): gathered, it is read as that field, replacing the item's own, and the MIMEField is gone |
 | `W1022` | a line break inside a string in a Relevance (or custom SuccessCriteria): FXF puts relevance on one line, so the string changes |
 
 E-codes fail the hook; `--strict` also fails on warnings. `--disable CODES`
@@ -1087,7 +1087,8 @@ unexpected change is still `E1025`):
 - `action-script-line-break`: an action script compares without line breaks at its end (a root ends all but an item's last action part with a blank line, which its REST export keeps)
 - `property-comments`: /* */ comments in Property relevance are removed (a root removes them; the relevance is unchanged)
 - `schema-default`: an ActionScript with no MIMEType compares as application/x-Fixlet-Windows-Shell, BES.xsd's default, which FXF writes out
-- `mimefield-header-name`: a MIMEField named like a field's FXF header compares as that field, if the item has none; one named like any other FXF header is left out (W1021 and E1020 report them)
+- `mimefield-header-name`: a MIMEField named like a field's FXF header compares as that field, replacing the item's own unless the MIMEField is empty (a root reads the last header); one named like any other FXF header is left out (W1021 and E1020 report them)
+- `mimefield-order`: MIMEFields compare in name order, case not counting (a root writes them sorted by name); fields of one name keep their order
 - `fxf-header-order`: the order of an item's headers
 - `fxf-structure`: boundaries, MIME-Version, and Content-Type parameters
 - `fxf-inherited-relevance`: relevance an item repeats from its folders

@@ -239,8 +239,15 @@ def test_corpus_fxf_is_what_its_source_builds():
             if built is None:
                 continue
             compared.append(path.name)
-            # a warned item still gathers (a root wrote one with W1022)
-            errors = [(p.name, i.code) for p, i in issues if i.code.startswith("E")]
+            # A warned item still gathers (a root wrote one with W1022), and so
+            # does one with a line break in a MIMEField Value (E1020: a root
+            # gathered one on 2026-12-17; whether E1020 stays an error there is
+            # open on #71). Any other error must not appear in gathered content.
+            errors = [
+                (p.name, i.code)
+                for p, i in issues
+                if i.code.startswith("E") and i.code != "E1020"
+            ]
             assert not errors, errors
             assert built == path.read_bytes(), path.name
     assert compared, "no corpus FXF matches a folder of the source checkouts"

@@ -825,6 +825,25 @@ def test_empty_release_date_is_left_out():
     assert issues == []
 
 
+def test_repeated_field_header_reads_as_its_last_value():
+    """A root reads the last of two X-Fixlet-Source headers (seen 2026-12-17)."""
+    raw = MINIMAL.read_bytes().replace(
+        b"X-Fixlet-Type: Task", b"x-fixlet-source: Wizard\r\nX-Fixlet-Type: Task"
+    )
+    bes, _ = to_bes(raw)
+    assert tree(bes).findtext("Task/Source") == "Wizard"
+    assert tree(bes).find("Task/MIMEField[Name='x-fixlet-source']") is None
+
+
+def test_repeated_field_header_that_is_empty_last_keeps_the_earlier_value():
+    """Assumed: an empty header is an absent field, so it does not win."""
+    raw = MINIMAL.read_bytes().replace(
+        b"X-Fixlet-Type: Task", b"x-fixlet-source: \r\nX-Fixlet-Type: Task"
+    )
+    bes, _ = to_bes(raw)
+    assert tree(bes).findtext("Task/Source") == "Internal"
+
+
 def test_unmapped_headers_become_mimefields_in_order_keeping_case():
     raw = MINIMAL.read_bytes().replace(
         b"X-Fixlet-Type: Task",
@@ -1182,7 +1201,7 @@ def test_empty_category_always_written():
 
 def test_absent_optional_elements_write_no_header():
     _raw, item, _ancestors, _ = written(task())
-    for name in ("Source-Severity", "Source-ID", "CVE", "SANS"):
+    for name in ("Source-ID", "CVE", "SANS"):
         assert item.header(f"X-Fixlet-{name}") is None, name
 
 
@@ -1249,6 +1268,73 @@ def analysis(property_text="true"):
 def test_analysis_without_download_size_writes_no_header():
     _raw, item, _ancestors, _ = written(analysis())
     assert item.header("X-Fixlet-Download-Size") is None
+
+
+@pytest.mark.parametrize("kind", ["Task", "Fixlet"])
+def test_item_without_source_severity_writes_an_empty_header(kind):
+    """A root writes an empty X-Fixlet-Source-Severity for a Task without one."""
+    raw, item, _ancestors, _ = written(as_kind(task(), kind))
+    assert item.header("X-Fixlet-Source-Severity") == ""
+    assert b"\r\nX-Fixlet-Source-Severity: \r\n" in raw
+
+
+def test_baseline_without_source_severity_writes_an_empty_header():
+    _raw, item, _ancestors, _ = written(baseline())
+    assert item.header("X-Fixlet-Source-Severity") == ""
+
+
+def test_source_severity_header_comes_after_the_source():
+    _raw, item, _ancestors, _ = written(task())
+    names = [h.name for h in item.headers]
+    assert "X-Fixlet-Source-Severity" in names
+    assert names.index("X-Fixlet-Source-Severity") == (
+        names.index("X-Fixlet-Source") + 1
+    )
+
+
+def test_source_severity_with_a_value_is_written():
+    bes = task().replace(
+        b"<Source>Internal</Source>\n",
+        b"<Source>Internal</Source>\n<SourceSeverity>Low</SourceSeverity>\n",
+    )
+    _raw, item, _ancestors, _ = written(bes)
+    assert item.header_all("X-Fixlet-Source-Severity") == ["Low"]
+
+
+def test_analysis_without_source_severity_writes_no_header():
+    _raw, item, _ancestors, _ = written(analysis())
+    assert item.header("X-Fixlet-Source-Severity") is None
+
+
+def named_fields(*pairs):
+    """BES MIMEField elements for (name, value) pairs."""
+    return b"".join(
+        b"<MIMEField><Name>%s</Name><Value>%s</Value></MIMEField>\n"
+        % (name.encode(), value.encode())
+        for name, value in pairs
+    )
+
+
+def test_mimefields_are_written_in_name_order():
+    """A root writes MIMEFields sorted by name (seen 2026-12-17); case is assumed
+    not to count, and fields of one name keep their order.
+    """
+    bes = task(MIMEName="x-zeta", MIMEValue="1").replace(
+        b"<Domain>",
+        named_fields(("X-Beta", "2"), ("x-alpha", "3"), ("x-beta", "4")) + b"<Domain>",
+    )
+    _raw, item, _ancestors, _ = written(bes)
+    fields = [
+        (h.name, h.value)
+        for h in item.headers
+        if h.name.lower() in ("x-zeta", "x-beta", "x-alpha")
+    ]
+    assert fields == [
+        ("x-alpha", "3"),
+        ("X-Beta", "2"),
+        ("x-beta", "4"),
+        ("x-zeta", "1"),
+    ]
 
 
 LOCKED = (
@@ -1509,6 +1595,7 @@ def test_baseline_headers_in_order():
         "X-Fixlet-Category",
         "X-Fixlet-Default-Action",
         "X-Fixlet-Source",
+        "X-Fixlet-Source-Severity",
         "X-Fixlet-Source-Release-Date",
         "X-Fixlet-Download-Size",
         "componentsxml",
@@ -2033,14 +2120,15 @@ BES_RULES = {
     ),
     # corpus: Software Distribution Wizard items carry a MIMEField named
     # x-fixlet-source, which FXF reads back as the Source field (W1021)
+    # and a root keeps the MIMEField's value over the Source (2026-12-17)
     "mimefield-header-name": (
         (
-            task(MIMEName="x-fixlet-source", MIMEValue="Internal"),
+            task(MIMEName="x-fixlet-source", MIMEValue="Wizard"),
             TASK.replace(
                 b"<MIMEField><Name>x-fixlet-modification-time</Name>"
                 b"<Value>Wed, 16 Dec 2026 12:00:00 +0000</Value></MIMEField>\n",
                 b"",
-            ),
+            ).replace(b"<Source>Internal</Source>", b"<Source>Wizard</Source>"),
         ),
         (
             task(MIMEName="x-fixlet-sources", MIMEValue="Internal"),
@@ -2048,6 +2136,24 @@ BES_RULES = {
                 b"<MIMEField><Name>x-fixlet-modification-time</Name>"
                 b"<Value>Wed, 16 Dec 2026 12:00:00 +0000</Value></MIMEField>\n",
                 b"",
+            ),
+        ),
+    ),
+    # seen in a root's gathered FXF and REST export (2026-12-17)
+    "mimefield-order": (
+        (
+            TASK.replace(b"<Domain>", named_fields(("x-a", "1")) + b"<Domain>"),
+            TASK.replace(
+                b"<MIMEField><Name>x-fixlet",
+                named_fields(("x-a", "1")) + b"<MIMEField><Name>x-fixlet",
+            ),
+        ),
+        (
+            TASK.replace(
+                b"<Domain>", named_fields(("x-a", "1"), ("x-a", "2")) + b"<Domain>"
+            ),
+            TASK.replace(
+                b"<Domain>", named_fields(("x-a", "2"), ("x-a", "1")) + b"<Domain>"
             ),
         ),
     ),
@@ -2411,10 +2517,12 @@ def test_fxf_round_trip_of_a_url_default_action_is_clean():
 
 
 def test_e1025_repeated_header_with_another_value_is_at_that_header():
+    """A root reads the last value, so the earlier one is what is lost."""
     raw = with_extra_line(MIN, b"X-Fixlet-Source: Internal", b"X-Fixlet-Source: Other")
     issues = fxf.check_fxf_round_trip(raw)
-    assert [(i.code, i.line) for i in issues] == [("E1025", 16)]
-    assert "header X-Fixlet-Source [2]" in issues[0].message
+    assert [(i.code, i.line) for i in issues] == [("E1025", 15)]
+    assert "header X-Fixlet-Source [1]" in issues[0].message
+    assert "'Internal'" in issues[0].message
 
 
 def test_w1021_mimefield_named_like_a_field_header():
@@ -2428,6 +2536,20 @@ def test_w1021_mimefield_named_like_a_field_header():
 def test_w1021_when_the_field_is_also_there():
     bes = task(MIMEName="X-Fixlet-Source", MIMEValue="Software Distribution Wizard")
     assert [i.code for i in fxf.check_bes_round_trip(bes, ITEM_PATH)] == ["W1021"]
+
+
+def test_w1021_says_the_mimefield_replaces_the_field_it_also_has():
+    bes = task(MIMEName="x-fixlet-source", MIMEValue="Wizard")
+    (issue,) = fxf.check_bes_round_trip(bes, ITEM_PATH)
+    assert "replacing" in issue.message
+
+
+def test_mimefield_named_like_a_field_header_replaces_that_field():
+    """A root reads the MIMEField's value as the Source (seen 2026-12-17)."""
+    bes = task(MIMEName="x-fixlet-source", MIMEValue="Wizard")
+    _raw, item, ancestors, _ = written(bes)
+    back, _ = fxf.fxf_to_bes(item, ancestors)
+    assert tree(back).findtext("Task/Source") == "Wizard"
 
 
 def test_mimefield_named_like_a_field_header_becomes_that_field():

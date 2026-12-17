@@ -1,5 +1,21 @@
 # Release Notes
 
+## v2.8.1
+
+### Fixed
+
+- `bes-gather-check` follows three more rules seen when a root gathered
+  edge-case items (#71); its FXF again matches the root's byte for byte:
+  - a Task, Fixlet or Baseline without `<SourceSeverity>` gets an empty
+    `X-Fixlet-Source-Severity` header (seen for a Task), as it does for
+    `X-Fixlet-Download-Size`;
+  - MIMEFields are written in name order. New known loss: `mimefield-order`;
+  - a field header that appears twice reads back as its last value that
+    is not empty, as a root reads it. So a MIMEField named like a field's
+    header (`W1021`) replaces that field, and the message now says so. On
+    the FXF side, the round trip reports the earlier value as the one lost
+    (`E1025`).
+
 ## v2.8.0
 
 ### Changed
