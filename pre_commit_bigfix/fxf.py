@@ -1091,8 +1091,13 @@ ACTION_XML_HEADERS = (
     ("SuccessCriteria", "ActionSuccessCriteria", ("SuccessCriteria",)),
 )
 # Item types a root writes an empty X-Fixlet-Download-Size for when they have
-# no DownloadSize (seen for Tasks; a Fixlet has the same fields).
-EMPTY_DOWNLOAD_SIZE_TYPES = frozenset({"Fixlet", "Task"})
+# no DownloadSize (seen for Tasks and a Baseline; a Fixlet has a Task's fields).
+EMPTY_DOWNLOAD_SIZE_TYPES = frozenset({"Fixlet", "Task", "Baseline"})
+# Item types bes_to_fxf writes: those fxf_to_bes rebuilds, and Baselines.
+WRITTEN_TYPES = CONVERTED_TYPES | {"Baseline"}
+# A Baseline's default action, as a root writes it: an empty part.
+BASELINE_ACTION = "BaselineActionLinkContentID"
+BASELINE_LINK = ("Click ", "here", " to deploy this action group.")
 ACTION_LINK = (
     "<!-- StartBESFixletPrelink -->{0}<!-- EndBESFixletPrelink -->"
     '<a href="cid:{3}"><!-- StartBESFixletLink -->{1}<!-- EndBESFixletLink --></a>'
@@ -1298,7 +1303,7 @@ def _object_lines(content, path):
                 "allows it; create it another way (the Console or the REST API)",
             )
         ]
-    if content is None or content.tag not in CONVERTED_TYPES:
+    if content is None or content.tag not in WRITTEN_TYPES:
         return None, []
     group = content.find("GroupRelevance")
     if group is not None:
@@ -1320,12 +1325,19 @@ def _object_lines(content, path):
     headers += [
         ("X-Relevant-When", _flat(r.text).strip()) for r in content.findall("Relevance")
     ]
+    baseline = content.tag == "Baseline"
+    if baseline:
+        included = _baseline_relevance(content)
+        if included:
+            headers.append(("X-Relevant-When", included))
     headers += [
         ("X-Fixlet-ID", fixlet_id),
         ("X-Fixlet-Category", content.findtext("Category") or ""),
     ]
     default = content.find("DefaultAction")
-    if default is not None:
+    if baseline:
+        headers.append(("X-Fixlet-Default-Action", BASELINE_ACTION))
+    elif default is not None:
         headers.append(("X-Fixlet-Default-Action", default.get("ID")))
     for element, header in ELEMENT_HEADERS:
         found = content.find(element)
@@ -1350,6 +1362,9 @@ def _object_lines(content, path):
                     f'<{holder} ContentID="{content_id}"> {inner} </{holder}>'
                 )
                 headers.append((header, value))
+    collection = content.find("BaselineComponentCollection")
+    if baseline and collection is not None:
+        headers.append(("componentsxml", _components_xml(collection)))
     headers += [
         (m.findtext("Name"), m.findtext("Value") or "")
         for m in content.findall("MIMEField")
@@ -1370,6 +1385,8 @@ def _object_lines(content, path):
     lines.append("<!-- StartFixletButtonArea -->")
     if content.tag == "Analysis":
         links = ANALYSIS_LINK
+    elif baseline:
+        links = ACTION_LINK.format(*BASELINE_LINK, BASELINE_ACTION)
     else:
         links = "".join(
             ACTION_LINK.format(
@@ -1384,6 +1401,14 @@ def _object_lines(content, path):
     lines += [links + "<!-- EndFixletButtonArea -->", ""]
     if content.tag == "Analysis":
         lines += _analysis_template_lines(content, fixlet_id, boundary)
+    elif baseline:
+        lines += [
+            f"--{boundary}",
+            f"Content-id: {BASELINE_ACTION}",
+            f"Content-Type: {DEFAULT_SCRIPT_TYPE}",
+            "",
+            "",
+        ]
     else:
         for number, action in enumerate(actions, 1):
             # BES.xsd requires an ActionScript, but the writer does not
@@ -1403,6 +1428,52 @@ def _object_lines(content, path):
                 lines.append("")  # a root ends all but the last with a blank line
     lines.append(f"--{boundary}--")
     return lines, issues
+
+
+def _baseline_relevance(content):
+    """The relevance a root adds to a Baseline: its included components'."""
+    return " OR ".join(
+        f"(exists true whose (if true then ({_flat(component.findtext('Relevance')).strip()})"
+        " else false))"
+        for component in content.iter("BaselineComponent")
+        if (component.get("IncludeInRelevance") or "").strip() in ("true", "1")
+    )
+
+
+def _components_xml(collection):
+    """A Baseline's components as a root writes its componentsxml header."""
+    return '<?xml version="1.0" encoding="UTF-8"?>' + _compact_xml(collection)
+
+
+def _compact_xml(element):
+    """One-line XML: attributes in name order, no whitespace between elements."""
+    attrs = "".join(
+        f' {name}="{_attr(value)}"' for name, value in sorted(element.attrib.items())
+    )
+    children = _elements(element)
+    if children:
+        inner = "".join(_compact_xml(child) for child in children)
+    elif element.tag in ("ActionScript", "Relevance"):
+        inner = _cdata_lines(element.text)
+    else:
+        inner = (
+            (element.text or "")
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        )
+    return f"<{element.tag}{attrs}>{inner}</{element.tag}>"
+
+
+def _cdata_lines(text):
+    """Each line its own CDATA section, joined by an escaped CR LF.
+
+    Line breaks at either end are trimmed; a ]]> splits its section.
+    """
+    lines = (text or "").strip("\r\n").replace("\r\n", "\n").split("\n")
+    return "&#x0D;&#x0A;".join(
+        "<![CDATA[" + line.replace("]]>", "]]]]><![CDATA[>") + "]]>" for line in lines
+    )
 
 
 def _analysis_template_lines(content, fixlet_id, boundary):
