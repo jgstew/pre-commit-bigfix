@@ -64,13 +64,19 @@ confirmed:
 These are the writer's choices where no sample showed the answer:
 
 - a top folder's `digest.xml` is not applied (the top digest carries the
-  `site.xml` relevance and the default periods);
+  `site.xml` relevance and the default periods); an empty Relevance in a
+  sub-folder's `digest.xml` writes no header;
 - top folders are numbered in plain name order (how a root sorts names that
   differ only in case is not known);
 - a `/* */` inside a string is not a comment; the text is trimmed only when
   a comment was removed; comments in item relevance and SuccessCriteria are
   kept (no sample had one);
 - a Fixlet without `DownloadSize` writes an empty header, as a Task does;
+- tabs at the ends of a Description are trimmed, as spaces and line breaks
+  are;
+- a Baseline's added relevance joins its included components across all of
+  its component groups, and an included component with no Relevance adds no
+  term (the sample had one group, every component with a Relevance);
 - in `componentsxml`, a component's Relevance is split into CDATA lines as
   an ActionScript is, and `]]>` splits its CDATA section;
 - a line break in an action's Settings text (a multi-line PreAction

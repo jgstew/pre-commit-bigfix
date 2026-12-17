@@ -4,20 +4,22 @@
 
 ### Changed
 
-- `bes-gather-check` writes FXF the way a BigFix 11 root does. For a
-  repository site of Tasks, a Fixlet, Analyses and a Baseline, every FXF it
-  builds now matches the root's gathered FXF byte for byte. The writer now:
+- `bes-gather-check` writes FXF the way a BigFix 11 root does. For the
+  repository site it was compared with (Tasks, a Fixlet, Analyses and a
+  Baseline), every FXF it builds matches the root's gathered FXF byte for
+  byte. The writer now:
   - puts a folder's sub-folders before its own items, applies a sub-folder's
     `digest.xml` (relevance and evaluation periods), and numbers digests
     across the whole site;
   - trims the Description, ends every action part but an item's last with
     a blank line, and removes `/* */` comments from Property relevance;
   - writes no `X-Fixlet-SANS` for an empty `SANSID`, writes an empty
-    `X-Fixlet-Download-Size` for a Task without one, and drops
+    `X-Fixlet-Download-Size` for a Task, Fixlet or Baseline without one, and drops
     `SuccessCriteriaLocked`, which a root does not keep (the round trip
     reports it as lost, `E1025`).
 - New known losses: `description-whitespace`, `action-script-line-break`,
-  `property-comments` and `fxf-action-part-line-break`.
+  `property-comments`, and on the FXF side `fxf-description-whitespace`,
+  `fxf-property-comments` and `fxf-action-part-line-break`.
 
 ### Added
 

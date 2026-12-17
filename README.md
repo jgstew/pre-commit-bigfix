@@ -1083,7 +1083,7 @@ unexpected change is still `E1025`):
 - `header-whitespace`: a header field loses leading whitespace, relevance surrounding whitespace
 - `period-form`: an EvaluationPeriod compares as a duration (PT90M = PT1H30M)
 - `charset`: a character windows-1252 cannot hold compares as '?' (E1022 and W1020 report it)
-- `description-whitespace`: a Description loses its leading and trailing whitespace (a root trims it)
+- `description-whitespace`: a Description loses spaces, tabs and line breaks at its ends (a root trims spaces and line breaks; tabs are assumed)
 - `action-script-line-break`: an action script compares without line breaks at its end (a root ends all but an item's last action part with a blank line, which its REST export keeps)
 - `property-comments`: /* */ comments in Property relevance are removed (a root removes them; the relevance is unchanged)
 - `schema-default`: an ActionScript with no MIMEType compares as application/x-Fixlet-Windows-Shell, BES.xsd's default, which FXF writes out
@@ -1091,6 +1091,8 @@ unexpected change is still `E1025`):
 - `fxf-header-order`: the order of an item's headers
 - `fxf-structure`: boundaries, MIME-Version, and Content-Type parameters
 - `fxf-inherited-relevance`: relevance an item repeats from its folders
+- `fxf-description-whitespace`: the Description compares without spaces, tabs or line breaks at its ends (the writer trims them, as a root does)
+- `fxf-property-comments`: /* */ comments in a property's relevance are removed before comparing (the writer removes them, as a root does)
 - `fxf-action-part-line-break`: an action part's body compares without line breaks at its end (a root ends all but an item's last action part with a blank line, and that line reads back into the action script)
 - `fxf-empty-is-absent`: a header with no value equals an absent one
 - `fxf-date-form`: a release date compares as a date (12/16/2026 = 16 Dec 2026)
@@ -1101,9 +1103,10 @@ unexpected change is still `E1025`):
 - `fxf-repeated-header`: a header repeated with the same value compares once
 
 The FXF writer reproduces the format seen in real root output and BES
-Support FXFs, not a published specification. For a repository site of
-Tasks, a Fixlet, Analyses and a Baseline, in nested folders with a
-`digest.xml`, it writes every FXF a BigFix 11 root gathered byte for byte.
+Support FXFs, not a published specification. For the repository site it
+was compared with (Tasks, a Fixlet, Analyses and a Baseline, in nested
+folders with a `digest.xml`), it writes every FXF a BigFix 11 root gathered
+byte for byte.
 The choices real output has not confirmed yet are listed in
 [tests/examples/FXF-BES/README.md](https://github.com/jgstew/pre-commit-bigfix/blob/main/tests/examples/FXF-BES/README.md).
 

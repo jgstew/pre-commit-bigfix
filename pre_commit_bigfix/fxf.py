@@ -1095,6 +1095,9 @@ ACTION_XML_HEADERS = (
 EMPTY_DOWNLOAD_SIZE_TYPES = frozenset({"Fixlet", "Task", "Baseline"})
 # Item types bes_to_fxf writes: those fxf_to_bes rebuilds, and Baselines.
 WRITTEN_TYPES = CONVERTED_TYPES | {"Baseline"}
+# What a root trims from a Description's ends (seen: spaces and line breaks;
+# tabs are assumed).
+TRIMMED = " \t\r\n"
 # A Baseline's default action, as a root writes it: an empty part.
 BASELINE_ACTION = "BaselineActionLinkContentID"
 BASELINE_LINK = ("Click ", "here", " to deploy this action group.")
@@ -1116,8 +1119,9 @@ def bes_to_fxf(bes, path, folder=(), site_relevance=None):
 
     `path` is the item's file: its `<ID> ` or `<ID>-` name prefix becomes
     X-Fixlet-ID (PLACEHOLDER_ID when there is none, which
-    bes-siterepo-validate-layout reports). `folder` names the digests from the top folder down to the
-    item's own; by default it is just the file's directory. `site_relevance`
+    bes-siterepo-validate-layout reports). `folder` names the digests from
+    the top folder down to the item's own; by default it is just the file's
+    directory. `site_relevance`
     (the site.xml relevance) goes on the top digest. Issue lines are lines of
     the BES file. Fixlets, Tasks, Analyses and Baselines are written; other
     non-item content gives (None, []), a ComputerGroup gives (None, [E1023]) and GroupRelevance (None, [E1021]),
@@ -1151,7 +1155,8 @@ def build_site_fxf(source_dir, top):
     `source_dir` holds siteConfig.xml (whose BesFileDir names the content
     folder) and, optionally, site.xml. Returns (bytes, [(path, issue)]), or
     (None, []) when `top` holds no .bes file, as a root publishes no FXF for
-    a folder of only digest.xml. Raises ValueError without a BesFileDir.
+    a folder of only digest.xml. Raises ValueError without a BesFileDir, or
+    for a digest.xml that is not well-formed.
 
     As a root does, digests are numbered across the site: the top folders
     holding .bes files are taken in name order, so `top`'s numbers follow
@@ -1206,7 +1211,10 @@ def _digest_settings(folder):
     path = folder / "digest.xml"
     if not path.is_file():
         return [], DIGEST_PERIODS
-    digest = etree.parse(str(path), _XML_PARSER).getroot()
+    try:
+        digest = etree.parse(str(path), _XML_PARSER).getroot()
+    except etree.XMLSyntaxError as exc:
+        raise ValueError(f"{path} is not well-formed XML: {exc}") from exc
     periods = list(DIGEST_PERIODS)
     for index, element in enumerate(
         ("DigestRelevanceEvaluationPeriod", "ChildEvaluationPeriod")
@@ -1215,7 +1223,8 @@ def _digest_settings(folder):
         if value:
             name = periods[index].split(":", 1)[0]
             periods[index] = f"{name}: {iso_to_period(value) or value}"
-    return [r.text or "" for r in digest.findall("Relevance")], tuple(periods)
+    relevance = [r.text for r in digest.findall("Relevance") if (r.text or "").strip()]
+    return relevance, tuple(periods)
 
 
 def _folder_lines(folder, name, relevance, issues, top=False):
@@ -1379,7 +1388,7 @@ def _object_lines(content, path):
     lines += ["", f"--{boundary}", "Content-Type: text/html; charset=us-ascii", ""]
     lines.append(
         "<!-- StartBESFixletMessage -->"
-        f"{_flat(content.findtext('Description')).strip(' ')}"
+        f"{_flat(content.findtext('Description')).strip(TRIMMED)}"
         "<!-- EndBESFixletMessage -->"
     )
     lines.append("<!-- StartFixletButtonArea -->")
@@ -1432,12 +1441,14 @@ def _object_lines(content, path):
 
 def _baseline_relevance(content):
     """The relevance a root adds to a Baseline: its included components'."""
-    return " OR ".join(
-        f"(exists true whose (if true then ({_flat(component.findtext('Relevance')).strip()})"
-        " else false))"
-        for component in content.iter("BaselineComponent")
-        if (component.get("IncludeInRelevance") or "").strip() in ("true", "1")
-    )
+    terms = []
+    for component in content.iter("BaselineComponent"):
+        if (component.get("IncludeInRelevance") or "").strip() not in ("true", "1"):
+            continue
+        relevance = _flat(component.findtext("Relevance")).strip()
+        if relevance:  # one with none adds no term (no root output shows one)
+            terms.append(f"(exists true whose (if true then ({relevance}) else false))")
+    return " OR ".join(terms)
 
 
 def _components_xml(collection):
@@ -1711,8 +1722,8 @@ KNOWN_LOSSY = {
     "period-form": "an EvaluationPeriod compares as a duration (PT90M = PT1H30M)",
     "charset": "a character windows-1252 cannot hold compares as '?' (E1022 and "
     "W1020 report it)",
-    "description-whitespace": "a Description loses its leading and trailing "
-    "whitespace (a root trims it)",
+    "description-whitespace": "a Description loses spaces, tabs and line breaks "
+    "at its ends (a root trims spaces and line breaks; tabs are assumed)",
     "action-script-line-break": "an action script compares without line breaks "
     "at its end (a root ends all but an item's last action part with a blank "
     "line, which its REST export keeps)",
@@ -1727,6 +1738,10 @@ KNOWN_LOSSY = {
     "fxf-header-order": "the order of an item's headers",
     "fxf-structure": "boundaries, MIME-Version, and Content-Type parameters",
     "fxf-inherited-relevance": "relevance an item repeats from its folders",
+    "fxf-description-whitespace": "the Description compares without spaces, "
+    "tabs or line breaks at its ends (the writer trims them, as a root does)",
+    "fxf-property-comments": "/* */ comments in a property's relevance are "
+    "removed before comparing (the writer removes them, as a root does)",
     "fxf-action-part-line-break": "an action part's body compares without line "
     "breaks at its end (a root ends all but an item's last action part with a "
     "blank line, and that line reads back into the action script)",
@@ -1834,8 +1849,10 @@ def _flatten(element, path, found, flat=False):
         text = _flat(text)
     if element.tag in HEADER_TEXT_ELEMENTS:
         text = text.lstrip(" \t")
-    elif element.tag in ("Relevance", "Description"):  # "description-whitespace"
+    elif element.tag == "Relevance":
         text = text.strip()
+    elif element.tag == "Description":  # "description-whitespace"
+        text = text.strip(TRIMMED)
     elif element.tag == "ActionScript":  # "action-script-line-break"
         text = text.rstrip("\r\n")
     elif element.tag == "Property":  # "property-comments"
@@ -1938,7 +1955,7 @@ def _canonical_item(item, ancestors):
         found[key if seen[key] == 1 else f"{key} [{seen[key]}]"] = value
     html = html_part
     description, links, outside = _split_html(html.body if html else "")
-    found["description"] = description
+    found["description"] = description.strip(TRIMMED)  # "fxf-description-whitespace"
     for where, text in outside.items():
         found[f"html {where}"] = text
     templates = set()
@@ -1960,7 +1977,8 @@ def _canonical_item(item, ancestors):
                 found[f"{key} period"] = (
                     iso_to_period(period_to_iso(period) or "") or period
                 )
-                found[f"{key} body"] = prop.body
+                # "fxf-property-comments"
+                found[f"{key} body"] = strip_relevance_comments(prop.body)
             continue
         found[f"part {content_id} type"] = part.content_type
         # "fxf-action-part-line-break"

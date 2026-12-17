@@ -1573,7 +1573,7 @@ def test_included_component_without_relevance_adds_nothing():
 
     A choice (no root output shows one): such a component adds no term.
     """
-    bes = baseline().replace(b'<Relevance>exists file \\"two\\"</Relevance>\n', b"")
+    bes = baseline().replace(b'<Relevance>exists file "two"</Relevance>\n', b"")
     assert b"exists file" not in bes
     raw, item, _ancestors, issues = written(bes)
     assert item.header_all("X-Relevant-When") == ["exists client"]
@@ -1583,7 +1583,7 @@ def test_included_component_without_relevance_adds_nothing():
 
 def test_included_component_with_empty_relevance_adds_nothing():
     bes = baseline().replace(
-        b'<Relevance>exists file \\"two\\"</Relevance>', b"<Relevance>  </Relevance>"
+        b'<Relevance>exists file "two"</Relevance>', b"<Relevance>  </Relevance>"
     )
     _raw, item, _ancestors, _ = written(bes)
     assert item.header_all("X-Relevant-When") == ["exists client"]
