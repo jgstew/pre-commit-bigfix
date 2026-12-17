@@ -1032,8 +1032,9 @@ changes a file.
   repository-site validation rejects is reported too (`E1021`, `E1023`,
   `E1026`): one such file fails the sync of the whole site. A file of several
   objects is valid: each object is checked this way on its own, at its own
-  lines. Baselines are not converted yet, and a file that is not well-formed
-  XML or fails BES.xsd is left to `bes-schema-validate`.
+  lines. A Baseline is written as FXF and that FXF is checked, but it is not
+  converted back yet; a file that is not well-formed XML or fails BES.xsd is
+  left to `bes-schema-validate`.
 
 | code | check |
 | --- | --- |
@@ -1101,8 +1102,9 @@ unexpected change is still `E1025`):
 
 The FXF writer reproduces the format seen in real root output and BES
 Support FXFs, not a published specification. For a repository site of
-Analyses it matches a BigFix 11 root's gathered FXF byte for byte; the choices
-real output has not confirmed yet are listed in
+Tasks, a Fixlet, Analyses and a Baseline, in nested folders with a
+`digest.xml`, it writes every FXF a BigFix 11 root gathered byte for byte.
+The choices real output has not confirmed yet are listed in
 [tests/examples/FXF-BES/README.md](https://github.com/jgstew/pre-commit-bigfix/blob/main/tests/examples/FXF-BES/README.md).
 
 ## Development

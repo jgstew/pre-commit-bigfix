@@ -1119,8 +1119,8 @@ def bes_to_fxf(bes, path, folder=(), site_relevance=None):
     bes-siterepo-validate-layout reports). `folder` names the digests from the top folder down to the
     item's own; by default it is just the file's directory. `site_relevance`
     (the site.xml relevance) goes on the top digest. Issue lines are lines of
-    the BES file. Baselines and other non-item content give (None, []); a
-    ComputerGroup gives (None, [E1023]) and GroupRelevance (None, [E1021]),
+    the BES file. Fixlets, Tasks, Analyses and Baselines are written; other
+    non-item content gives (None, []), a ComputerGroup gives (None, [E1023]) and GroupRelevance (None, [E1021]),
     as a root's repository-site validation rejects both. Of a file that holds
     several objects, the first is written: how a root numbers the others is
     not known (check_bes_round_trip checks each).
