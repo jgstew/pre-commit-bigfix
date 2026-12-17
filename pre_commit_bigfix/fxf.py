@@ -1084,15 +1084,23 @@ ELEMENT_HEADERS = (
 HEADER_TEXT_ELEMENTS = frozenset({"Title", "Category", "Name", "Value"}) | {
     element for element, _ in ELEMENT_HEADERS
 }
-# Action children that each one-line XML header carries, in schema order.
+# Action children that each one-line XML header carries, in schema order. A
+# root writes no SuccessCriteriaLocked (nor does its REST export hold it).
 ACTION_XML_HEADERS = (
     ("ActionSettings", "ActionSettings", ("Settings", "SettingsLocks")),
-    (
-        "SuccessCriteria",
-        "ActionSuccessCriteria",
-        ("SuccessCriteria", "SuccessCriteriaLocked"),
-    ),
+    ("SuccessCriteria", "ActionSuccessCriteria", ("SuccessCriteria",)),
 )
+# Item types a root writes an empty X-Fixlet-Download-Size for when they have
+# no DownloadSize (seen for Tasks and a Baseline; a Fixlet has a Task's fields).
+EMPTY_DOWNLOAD_SIZE_TYPES = frozenset({"Fixlet", "Task", "Baseline"})
+# Item types bes_to_fxf writes: those fxf_to_bes rebuilds, and Baselines.
+WRITTEN_TYPES = CONVERTED_TYPES | {"Baseline"}
+# What a root trims from a Description's ends (seen: spaces and line breaks;
+# tabs are assumed).
+TRIMMED = " \t\r\n"
+# A Baseline's default action, as a root writes it: an empty part.
+BASELINE_ACTION = "BaselineActionLinkContentID"
+BASELINE_LINK = ("Click ", "here", " to deploy this action group.")
 ACTION_LINK = (
     "<!-- StartBESFixletPrelink -->{0}<!-- EndBESFixletPrelink -->"
     '<a href="cid:{3}"><!-- StartBESFixletLink -->{1}<!-- EndBESFixletLink --></a>'
@@ -1111,11 +1119,12 @@ def bes_to_fxf(bes, path, folder=(), site_relevance=None):
 
     `path` is the item's file: its `<ID> ` or `<ID>-` name prefix becomes
     X-Fixlet-ID (PLACEHOLDER_ID when there is none, which
-    bes-siterepo-validate-layout reports). `folder` names the digests from the top folder down to the
-    item's own; by default it is just the file's directory. `site_relevance`
+    bes-siterepo-validate-layout reports). `folder` names the digests from
+    the top folder down to the item's own; by default it is just the file's
+    directory. `site_relevance`
     (the site.xml relevance) goes on the top digest. Issue lines are lines of
-    the BES file. Baselines and other non-item content give (None, []); a
-    ComputerGroup gives (None, [E1023]) and GroupRelevance (None, [E1021]),
+    the BES file. Fixlets, Tasks, Analyses and Baselines are written; other
+    non-item content gives (None, []), a ComputerGroup gives (None, [E1023]) and GroupRelevance (None, [E1021]),
     as a root's repository-site validation rejects both. Of a file that holds
     several objects, the first is written: how a root numbers the others is
     not known (check_bes_round_trip checks each).
@@ -1146,7 +1155,12 @@ def build_site_fxf(source_dir, top):
     `source_dir` holds siteConfig.xml (whose BesFileDir names the content
     folder) and, optionally, site.xml. Returns (bytes, [(path, issue)]), or
     (None, []) when `top` holds no .bes file, as a root publishes no FXF for
-    a folder of only digest.xml. Raises ValueError without a BesFileDir.
+    a folder of only digest.xml. Raises ValueError without a BesFileDir, or
+    for a digest.xml that is not well-formed.
+
+    As a root does, digests are numbered across the site: the top folders
+    holding .bes files are taken in name order, so `top`'s numbers follow
+    those of the folders before it.
     """
     source_dir = Path(source_dir)
     config = source_dir / "siteConfig.xml"
@@ -1155,9 +1169,16 @@ def build_site_fxf(source_dir, top):
         content = etree.parse(str(config), _XML_PARSER).findtext("BesFileDir")
     if not content or not content.strip():
         raise ValueError(f"{config} names no BesFileDir")
-    folder = source_dir / content.strip() / top
+    content_dir = source_dir / content.strip()
+    folder = content_dir / top
     if not _has_bes(folder):
         return None, []
+    # digests the site's earlier FXFs number first
+    start = sum(
+        _digest_count(other)
+        for other in content_dir.iterdir()
+        if other.name < top and _has_bes(other)
+    )
     site_xml = source_dir / "site.xml"
     relevance = []
     if site_xml.is_file():
@@ -1166,7 +1187,8 @@ def build_site_fxf(source_dir, top):
             for r in etree.parse(str(site_xml), _XML_PARSER).findall("Relevance")
         ]
     issues = []
-    return _encode(_folder_lines(folder, top, relevance, issues)([0])), issues
+    lines = _folder_lines(folder, top, relevance, issues, top=True)([start])
+    return _encode(lines), issues
 
 
 def _has_bes(folder):
@@ -1175,8 +1197,46 @@ def _has_bes(folder):
     )
 
 
-def _folder_lines(folder, name, relevance, issues):
-    """A function of the digest counter giving the lines of `folder`'s digest."""
+def _digest_count(folder):
+    """How many digests `folder` (which holds .bes files) is written as."""
+    return 1 + sum(_digest_count(sub) for sub in folder.iterdir() if _has_bes(sub))
+
+
+def _digest_settings(folder):
+    """The relevance and period header lines a folder's digest.xml gives.
+
+    Returns (relevance list, period lines); a folder without digest.xml, or a
+    digest.xml without periods, keeps DIGEST_PERIODS.
+    """
+    path = folder / "digest.xml"
+    if not path.is_file():
+        return [], DIGEST_PERIODS
+    try:
+        digest = etree.parse(str(path), _XML_PARSER).getroot()
+    except etree.XMLSyntaxError as exc:
+        raise ValueError(f"{path} is not well-formed XML: {exc}") from exc
+    periods = list(DIGEST_PERIODS)
+    for index, element in enumerate(
+        ("DigestRelevanceEvaluationPeriod", "ChildEvaluationPeriod")
+    ):
+        value = (digest.findtext(element) or "").strip()
+        if value:
+            name = periods[index].split(":", 1)[0]
+            periods[index] = f"{name}: {iso_to_period(value) or value}"
+    relevance = [r.text for r in digest.findall("Relevance") if (r.text or "").strip()]
+    return relevance, tuple(periods)
+
+
+def _folder_lines(folder, name, relevance, issues, top=False):
+    """A function of the digest counter giving the lines of `folder`'s digest.
+
+    A sub-folder's digest.xml gives its relevance and periods (a top
+    folder's is not applied: no root output shows one). As a root writes
+    them, sub-digests come before the folder's own items.
+    """
+    periods = DIGEST_PERIODS
+    if not top:
+        relevance, periods = _digest_settings(folder)
 
     def item(path):
         def render(_counter):
@@ -1191,9 +1251,9 @@ def _folder_lines(folder, name, relevance, issues):
         key=_item_order,
     )
     folders = sorted((p for p in folder.iterdir() if _has_bes(p)), key=lambda p: p.name)
-    entries = [item(p) for p in files]
-    entries += [_folder_lines(sub, sub.name, None, issues) for sub in folders]
-    return lambda counter: _digest_lines(name, relevance, entries, counter)
+    entries = [_folder_lines(sub, sub.name, None, issues) for sub in folders]
+    entries += [item(p) for p in files]
+    return lambda counter: _digest_lines(name, relevance, entries, counter, periods)
 
 
 def _item_order(path):
@@ -1201,7 +1261,7 @@ def _item_order(path):
     return (0, int(prefix.group(1)), path.name) if prefix else (1, 0, path.name)
 
 
-def _digest_lines(name, relevance, entries, counter):
+def _digest_lines(name, relevance, entries, counter, periods=DIGEST_PERIODS):
     """Lines of one digest; `entries` are functions of the counter giving lines.
 
     A digest takes its number when it starts, before its children, so the
@@ -1213,7 +1273,7 @@ def _digest_lines(name, relevance, entries, counter):
     lines = ["MIME-Version: 1.0", f"Subject: {name}"]
     lines += [f"X-Relevant-When: {_flat(r).strip()}" for r in relevance or ()]
     lines += [
-        *DIGEST_PERIODS,
+        *periods,
         f'Content-Type: multipart/digest; boundary="{boundary}"',
         "",
     ]
@@ -1252,7 +1312,7 @@ def _object_lines(content, path):
                 "allows it; create it another way (the Console or the REST API)",
             )
         ]
-    if content is None or content.tag not in CONVERTED_TYPES:
+    if content is None or content.tag not in WRITTEN_TYPES:
         return None, []
     group = content.find("GroupRelevance")
     if group is not None:
@@ -1274,20 +1334,32 @@ def _object_lines(content, path):
     headers += [
         ("X-Relevant-When", _flat(r.text).strip()) for r in content.findall("Relevance")
     ]
+    baseline = content.tag == "Baseline"
+    if baseline:
+        included = _baseline_relevance(content)
+        if included:
+            headers.append(("X-Relevant-When", included))
     headers += [
         ("X-Fixlet-ID", fixlet_id),
         ("X-Fixlet-Category", content.findtext("Category") or ""),
     ]
     default = content.find("DefaultAction")
-    if default is not None:
+    if baseline:
+        headers.append(("X-Fixlet-Default-Action", BASELINE_ACTION))
+    elif default is not None:
         headers.append(("X-Fixlet-Default-Action", default.get("ID")))
     for element, header in ELEMENT_HEADERS:
         found = content.find(element)
-        if found is not None:
-            value = found.text or ""
-            headers.append(
-                (header, _fxf_date(value) if element == "SourceReleaseDate" else value)
-            )
+        if found is None:
+            if element == "DownloadSize" and content.tag in EMPTY_DOWNLOAD_SIZE_TYPES:
+                headers.append((header, ""))
+            continue
+        value = found.text or ""
+        if element == "SANSID" and not value.strip():
+            continue  # a root writes no X-Fixlet-SANS for an empty SANSID
+        headers.append(
+            (header, _fxf_date(value) if element == "SourceReleaseDate" else value)
+        )
     for header, holder, children in ACTION_XML_HEADERS:
         for action in actions:
             kept = [e for e in action if e.tag in children]
@@ -1299,6 +1371,9 @@ def _object_lines(content, path):
                     f'<{holder} ContentID="{content_id}"> {inner} </{holder}>'
                 )
                 headers.append((header, value))
+    collection = content.find("BaselineComponentCollection")
+    if baseline and collection is not None:
+        headers.append(("componentsxml", _components_xml(collection)))
     headers += [
         (m.findtext("Name"), m.findtext("Value") or "")
         for m in content.findall("MIMEField")
@@ -1313,11 +1388,14 @@ def _object_lines(content, path):
     lines += ["", f"--{boundary}", "Content-Type: text/html; charset=us-ascii", ""]
     lines.append(
         "<!-- StartBESFixletMessage -->"
-        f"{_flat(content.findtext('Description'))}<!-- EndBESFixletMessage -->"
+        f"{_flat(content.findtext('Description')).strip(TRIMMED)}"
+        "<!-- EndBESFixletMessage -->"
     )
     lines.append("<!-- StartFixletButtonArea -->")
     if content.tag == "Analysis":
         links = ANALYSIS_LINK
+    elif baseline:
+        links = ACTION_LINK.format(*BASELINE_LINK, BASELINE_ACTION)
     else:
         links = "".join(
             ACTION_LINK.format(
@@ -1332,8 +1410,16 @@ def _object_lines(content, path):
     lines += [links + "<!-- EndFixletButtonArea -->", ""]
     if content.tag == "Analysis":
         lines += _analysis_template_lines(content, fixlet_id, boundary)
+    elif baseline:
+        lines += [
+            f"--{boundary}",
+            f"Content-id: {BASELINE_ACTION}",
+            f"Content-Type: {DEFAULT_SCRIPT_TYPE}",
+            "",
+            "",
+        ]
     else:
-        for action in actions:
+        for number, action in enumerate(actions, 1):
             # BES.xsd requires an ActionScript, but the writer does not
             # depend on it: bes-schema-validate reports a missing one.
             script = action.find("ActionScript")
@@ -1347,8 +1433,58 @@ def _object_lines(content, path):
                 "",
             ]
             lines += _body_lines(script.text)
+            if number < len(actions):
+                lines.append("")  # a root ends all but the last with a blank line
     lines.append(f"--{boundary}--")
     return lines, issues
+
+
+def _baseline_relevance(content):
+    """The relevance a root adds to a Baseline: its included components'."""
+    terms = []
+    for component in content.iter("BaselineComponent"):
+        if (component.get("IncludeInRelevance") or "").strip() not in ("true", "1"):
+            continue
+        relevance = _flat(component.findtext("Relevance")).strip()
+        if relevance:  # one with none adds no term (no root output shows one)
+            terms.append(f"(exists true whose (if true then ({relevance}) else false))")
+    return " OR ".join(terms)
+
+
+def _components_xml(collection):
+    """A Baseline's components as a root writes its componentsxml header."""
+    return '<?xml version="1.0" encoding="UTF-8"?>' + _compact_xml(collection)
+
+
+def _compact_xml(element):
+    """One-line XML: attributes in name order, no whitespace between elements."""
+    attrs = "".join(
+        f' {name}="{_attr(value)}"' for name, value in sorted(element.attrib.items())
+    )
+    children = _elements(element)
+    if children:
+        inner = "".join(_compact_xml(child) for child in children)
+    elif element.tag in ("ActionScript", "Relevance"):
+        inner = _cdata_lines(element.text)
+    else:
+        inner = (
+            (element.text or "")
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        )
+    return f"<{element.tag}{attrs}>{inner}</{element.tag}>"
+
+
+def _cdata_lines(text):
+    """Each line its own CDATA section, joined by an escaped CR LF.
+
+    Line breaks at either end are trimmed; a ]]> splits its section.
+    """
+    lines = (text or "").strip("\r\n").replace("\r\n", "\n").split("\n")
+    return "&#x0D;&#x0A;".join(
+        "<![CDATA[" + line.replace("]]>", "]]]]><![CDATA[>") + "]]>" for line in lines
+    )
 
 
 def _analysis_template_lines(content, fixlet_id, boundary):
@@ -1373,9 +1509,35 @@ def _analysis_template_lines(content, fixlet_id, boundary):
             lines.append(
                 f"X-Relevance-Evaluation-Period: {iso_to_period(period) or period}"
             )
-        lines += ["", *_body_lines(prop.text)]
+        lines += ["", *_body_lines(strip_relevance_comments(prop.text))]
     lines.append(f"--{inner}--")
     return lines
+
+
+# A string literal (kept whole) or a /* */ comment, in relevance.
+_COMMENT_OR_STRING_RE = re.compile(r'"[^"]*"|/\*.*?\*/', re.DOTALL)
+
+
+def strip_relevance_comments(text):
+    """Remove /* */ comments from relevance, as a root does in Property text.
+
+    Each comment becomes one space, and the text is then trimmed; text with
+    no whole comment is returned as is. A comment inside a string is kept
+    (no root output shows that case).
+    """
+    text = text or ""
+    if "/*" not in text:
+        return text
+    found = []
+
+    def replace(match):
+        if match.group().startswith('"'):
+            return match.group()
+        found.append(match)
+        return " "
+
+    stripped = _COMMENT_OR_STRING_RE.sub(replace, text)
+    return stripped.strip() if found else text
 
 
 def _body_lines(text):
@@ -1560,6 +1722,13 @@ KNOWN_LOSSY = {
     "period-form": "an EvaluationPeriod compares as a duration (PT90M = PT1H30M)",
     "charset": "a character windows-1252 cannot hold compares as '?' (E1022 and "
     "W1020 report it)",
+    "description-whitespace": "a Description loses spaces, tabs and line breaks "
+    "at its ends (a root trims spaces and line breaks; tabs are assumed)",
+    "action-script-line-break": "an action script compares without line breaks "
+    "at its end (a root ends all but an item's last action part with a blank "
+    "line, which its REST export keeps)",
+    "property-comments": "/* */ comments in Property relevance are removed "
+    "(a root removes them; the relevance is unchanged)",
     "schema-default": "an ActionScript with no MIMEType compares as "
     f"{DEFAULT_SCRIPT_TYPE}, BES.xsd's default, which FXF writes out",
     "mimefield-header-name": "a MIMEField named like a field's FXF header "
@@ -1569,6 +1738,13 @@ KNOWN_LOSSY = {
     "fxf-header-order": "the order of an item's headers",
     "fxf-structure": "boundaries, MIME-Version, and Content-Type parameters",
     "fxf-inherited-relevance": "relevance an item repeats from its folders",
+    "fxf-description-whitespace": "the Description compares without spaces, "
+    "tabs or line breaks at its ends (the writer trims them, as a root does)",
+    "fxf-property-comments": "/* */ comments in a property's relevance are "
+    "removed before comparing (the writer removes them, as a root does)",
+    "fxf-action-part-line-break": "an action part's body compares without line "
+    "breaks at its end (a root ends all but an item's last action part with a "
+    "blank line, and that line reads back into the action script)",
     "fxf-empty-is-absent": "a header with no value equals an absent one",
     "fxf-date-form": "a release date compares as a date (12/16/2026 = 16 Dec 2026)",
     "fxf-period-form": "a property period compares as a duration (1 day = 24:0:0)",
@@ -1675,6 +1851,12 @@ def _flatten(element, path, found, flat=False):
         text = text.lstrip(" \t")
     elif element.tag == "Relevance":
         text = text.strip()
+    elif element.tag == "Description":  # "description-whitespace"
+        text = text.strip(TRIMMED)
+    elif element.tag == "ActionScript":  # "action-script-line-break"
+        text = text.rstrip("\r\n")
+    elif element.tag == "Property":  # "property-comments"
+        text = strip_relevance_comments(text)
     if text:
         found[path] = text
 
@@ -1773,7 +1955,7 @@ def _canonical_item(item, ancestors):
         found[key if seen[key] == 1 else f"{key} [{seen[key]}]"] = value
     html = html_part
     description, links, outside = _split_html(html.body if html else "")
-    found["description"] = description
+    found["description"] = description.strip(TRIMMED)  # "fxf-description-whitespace"
     for where, text in outside.items():
         found[f"html {where}"] = text
     templates = set()
@@ -1795,10 +1977,12 @@ def _canonical_item(item, ancestors):
                 found[f"{key} period"] = (
                     iso_to_period(period_to_iso(period) or "") or period
                 )
-                found[f"{key} body"] = prop.body
+                # "fxf-property-comments"
+                found[f"{key} body"] = strip_relevance_comments(prop.body)
             continue
         found[f"part {content_id} type"] = part.content_type
-        found[f"part {content_id} body"] = part.body
+        # "fxf-action-part-line-break"
+        found[f"part {content_id} body"] = part.body.rstrip("\r\n")
     for content_id, text in links.items():
         if content_id not in templates:
             found[f"link {content_id}"] = " | ".join(text)

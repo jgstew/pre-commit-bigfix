@@ -25,41 +25,63 @@ whitespace hooks in `.pre-commit-config.yaml` skip them.
   `bes_to_fxf`, and parsing it back with `fxf_to_bes` must give `Source/`
   again (after the known-lossy normalization).
 
-Its layout follows a real repository-site FXF gathered by a BigFix 11 root
-(a private site, kept out of this repo) and the BES Support FXFs:
+Its layout follows real repository-site FXFs gathered by a BigFix 11 root
+(a private site, kept out of this repo) and the BES Support FXFs. On
+2026-12-17 `build_site_fxf` wrote both FXFs of that site byte for byte: 15
+items, among them Tasks, a Fixlet, Analyses and a Baseline. The rules it
+confirmed:
 
 - the top digest is the folder (`Subject: Examples`) and carries the
-  `site.xml` relevance; sub-folders are nested digests; boundaries are
-  `D<n>D` (digests, numbered in order), `F<ID>` (an item), `AF<ID>` (an
+  `site.xml` relevance; sub-folders are nested digests, written before the
+  folder's own items (items by ID, sub-folders by name); a sub-folder's
+  `digest.xml` gives its digest relevance and periods; a folder of only
+  `digest.xml` gets no digest;
+- boundaries are `D<n>D` (digests, numbered in order across the whole site,
+  one top folder after another), `F<ID>` (an item) and `AF<ID>` (an
   analysis's property parts);
 - `X-Fixlet-ID` is the file name's numeric prefix (before a space or a
-  hyphen); `<Domain>` is dropped; `X-Fixlet-Category:` is always written; dates become `dd Mon yyyy` and
-  evaluation periods `H:M:S`;
+  hyphen); `<Domain>` is dropped; `X-Fixlet-Category:` is always written;
+  dates become `dd Mon yyyy` and evaluation periods `H:M:S`;
+- an empty element is written as an empty header and an absent one is not,
+  except that an empty `SANSID` writes no header and a Task or Baseline
+  without `DownloadSize` writes an empty one; `SuccessCriteriaLocked` is
+  not written;
 - the Description and every action's link text share one `text/html` part,
-  delimited by `<!-- StartBESFixlet... -->` markers.
+  delimited by `<!-- StartBESFixlet... -->` markers; the Description is put
+  on one line (a line break becomes a space) and trimmed;
+- `ActionSettings:` headers come before `SuccessCriteria:` headers, after
+  `X-Fixlet-CVE` and before the MIMEFields; relevance is stripped of
+  surrounding whitespace;
+- action scripts are written as they are, with CRLF line endings, and every
+  action part but an item's last ends with a blank line; `/* */` comments
+  are removed from Property relevance;
+- a Baseline carries its components in a one-line `componentsxml:` header
+  and adds a relevance made from its `IncludeInRelevance` components; its
+  default action is an empty `BaselineActionLinkContentID` part.
 
 ### Assumptions not yet confirmed by real root output
 
-These are the writer's choices where no sample showed the answer. Phase 0b
-(below) replaces them with evidence:
+These are the writer's choices where no sample showed the answer:
 
-- a line break in Description, Relevance or an action's Settings text (a
-  multi-line PreAction message, say) becomes one space (the Description is
-  known to be collapsed to one line; how is not);
-- `ActionSettings:` headers come before `SuccessCriteria:` headers (every
-  BES Support and client FXF with both has them that way), both after
-  `X-Fixlet-SANS` and before the MIMEFields, in action order (BES Support
-  places MIMEFields inconsistently, so that part is a guess);
-- the site relevance and each item relevance are stripped of surrounding
-  whitespace (the private site's `site.xml` relevance is, item relevance
-  showed no case);
-- items come before sub-folders within a folder, items by ID, sub-folders
-  by name;
-- a character windows-1252 cannot hold is written as `?` (E1022, W1020);
-- an element that is present but empty (`<SourceSeverity></SourceSeverity>`)
-  is written as an empty header; an absent one is not written (except
-  `X-Fixlet-Category`);
-- ActionScript bodies are written verbatim (CRLF line endings).
+- a top folder's `digest.xml` is not applied (the top digest carries the
+  `site.xml` relevance and the default periods); an empty Relevance in a
+  sub-folder's `digest.xml` writes no header;
+- top folders are numbered in plain name order (how a root sorts names that
+  differ only in case is not known);
+- a `/* */` inside a string is not a comment; the text is trimmed only when
+  a comment was removed; comments in item relevance and SuccessCriteria are
+  kept (no sample had one);
+- a Fixlet without `DownloadSize` writes an empty header, as a Task does;
+- tabs at the ends of a Description are trimmed, as spaces and line breaks
+  are;
+- a Baseline's added relevance joins its included components across all of
+  its component groups, and an included component with no Relevance adds no
+  term (the sample had one group, every component with a Relevance);
+- in `componentsxml`, a component's Relevance is split into CDATA lines as
+  an ActionScript is, and `]]>` splits its CDATA section;
+- a line break in an action's Settings text (a multi-line PreAction
+  message, say) becomes one space;
+- a character windows-1252 cannot hold is written as `?` (E1022, W1020).
 
 ## `client/` - synthetic client-flavour FXF
 

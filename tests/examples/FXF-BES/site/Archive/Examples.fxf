@@ -78,7 +78,6 @@ X-Fixlet-Source-ID: jgstew
 X-Fixlet-Source-Release-Date: 15 Nov 2021
 X-Fixlet-Download-Size: 0
 X-Fixlet-CVE: 
-X-Fixlet-SANS: 
 SuccessCriteria: <?xml version="1.0" encoding="UTF-8"?> <ActionSuccessCriteria ContentID="Action1"> <SuccessCriteria Option="OriginalRelevance"></SuccessCriteria> </ActionSuccessCriteria>
 x-fixlet-modification-time: Mon, 15 Nov 2021 20:05:18 +0000
 X-Fixlet-Type: Task
@@ -87,7 +86,7 @@ Content-Type: multipart/related; boundary="F1"
 --F1
 Content-Type: text/html; charset=us-ascii
 
-<!-- StartBESFixletMessage -->             This does nothing... It is just an example XML file.         <!-- EndBESFixletMessage -->
+<!-- StartBESFixletMessage -->This does nothing... It is just an example XML file.<!-- EndBESFixletMessage -->
 <!-- StartFixletButtonArea -->
 <!-- StartBESFixletPrelink -->Click <!-- EndBESFixletPrelink --><a href="cid:Action1"><!-- StartBESFixletLink -->here<!-- EndBESFixletLink --></a><!-- StartBESFixletPostlink --> to deploy this action.<!-- EndBESFixletPostlink --><!-- EndFixletButtonArea -->
 
@@ -115,7 +114,6 @@ X-Fixlet-Source-ID: jgstew
 X-Fixlet-Source-Release-Date: 16 Dec 2026
 X-Fixlet-Download-Size: 0
 X-Fixlet-CVE: 
-X-Fixlet-SANS: 
 ActionSettings: <?xml version="1.0" encoding="UTF-8"?> <ActionSettings ContentID="Action1"> <Settings> <HasDayOfWeekConstraint>false</HasDayOfWeekConstraint> <PostActionBehavior Behavior="Nothing"></PostActionBehavior> </Settings> <SettingsLocks> <PostActionBehavior> <Behavior>true</Behavior> </PostActionBehavior> </SettingsLocks> </ActionSettings>
 SuccessCriteria: <?xml version="1.0" encoding="UTF-8"?> <ActionSuccessCriteria ContentID="Action1"> <SuccessCriteria Option="RunToCompletion"></SuccessCriteria> </ActionSuccessCriteria>
 x-fixlet-modification-time: Wed, 16 Dec 2026 12:00:00 +0000
@@ -139,6 +137,7 @@ example
 EOF_EXAMPLE
 delete "C:\Windows\Temp\pre-commit-bigfix-example.txt"
 copy __createfile "C:\Windows\Temp\pre-commit-bigfix-example.txt"
+
 --F2
 Content-id: Action2
 Content-Type: application/x-Fixlet-Windows-Shell
@@ -158,7 +157,6 @@ X-Fixlet-Source-ID: jgstew
 X-Fixlet-Source-Release-Date: 16 Dec 2026
 X-Fixlet-Download-Size: 0
 X-Fixlet-CVE: 
-X-Fixlet-SANS: 
 X-Fixlet-Type: Task
 Content-Type: multipart/related; boundary="F4"
 

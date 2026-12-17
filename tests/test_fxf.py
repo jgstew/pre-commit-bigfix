@@ -779,7 +779,6 @@ def test_relevance_that_only_looks_inherited_is_kept_when_nothing_else_remains()
         ("Fixlet/SourceReleaseDate", "2026-12-16"),
         ("Fixlet/SourceSeverity", "Low"),
         ("Fixlet/CVENames", None),
-        ("Fixlet/SANSID", None),
     ],
 )
 def test_header_to_element(path, value):
@@ -787,6 +786,12 @@ def test_header_to_element(path, value):
     element = tree(bes).find(path)
     assert element is not None, path
     assert element.text == value
+
+
+def test_no_sans_header_gives_no_sansid():
+    """A root writes no X-Fixlet-SANS for an empty SANSID, so none comes back."""
+    bes, _ = to_bes("2")
+    assert tree(bes).find("Fixlet/SANSID") is None
 
 
 def test_absent_headers_give_absent_elements():
@@ -1015,6 +1020,7 @@ def source_bes(fixlet_id):
 def written(bes, path=ITEM_PATH, **kwargs):
     """Run bes_to_fxf; return its bytes, the one item, its ancestors, issues."""
     raw, issues = fxf.bes_to_fxf(bes, path, **kwargs)
+    assert raw is not None, f"nothing written: {issues}"
     ((item, ancestors),) = list(fxf.parse_fxf(raw).walk_items())
     return raw, item, ancestors, issues
 
@@ -1176,8 +1182,188 @@ def test_empty_category_always_written():
 
 def test_absent_optional_elements_write_no_header():
     _raw, item, _ancestors, _ = written(task())
-    for name in ("Source-Severity", "Source-ID", "Download-Size", "CVE", "SANS"):
+    for name in ("Source-Severity", "Source-ID", "CVE", "SANS"):
         assert item.header(f"X-Fixlet-{name}") is None, name
+
+
+# Header rules seen in a root's gathered FXF (2026-12-17), each pinned here.
+
+AFTER_DATE = b"<SourceReleaseDate>2026-12-09</SourceReleaseDate>\n"
+
+
+def with_fields(bes, fields):
+    """`bes` with `fields` (BES XML) after its SourceReleaseDate."""
+    assert bes.count(AFTER_DATE) == 1
+    return bes.replace(AFTER_DATE, AFTER_DATE + fields)
+
+
+def test_empty_sansid_writes_no_sans_header():
+    """A root writes no X-Fixlet-SANS for an empty SANSID; CVE stays."""
+    bes = with_fields(task(), b"<CVENames></CVENames>\n<SANSID></SANSID>\n")
+    raw, item, _ancestors, _ = written(bes)
+    assert item.header("X-Fixlet-SANS") is None
+    assert b"X-Fixlet-SANS" not in raw
+    assert item.header("X-Fixlet-CVE") == ""
+
+
+def test_sansid_with_a_value_is_written():
+    bes = with_fields(task(), b"<SANSID>S-1</SANSID>\n")
+    _raw, item, _ancestors, _ = written(bes)
+    assert item.header("X-Fixlet-SANS") == "S-1"
+
+
+@pytest.mark.parametrize("kind", ["Task", "Fixlet"])
+def test_item_without_download_size_writes_an_empty_header(kind):
+    """A root writes an empty X-Fixlet-Download-Size for a Task without one."""
+    raw, item, _ancestors, _ = written(as_kind(task(), kind))
+    assert item.header("X-Fixlet-Download-Size") == ""
+    assert b"\r\nX-Fixlet-Download-Size: \r\n" in raw
+
+
+def test_download_size_header_comes_after_the_release_date():
+    _raw, item, _ancestors, _ = written(task())
+    names = [h.name for h in item.headers]
+    assert "X-Fixlet-Download-Size" in names
+    assert names.index("X-Fixlet-Download-Size") == (
+        names.index("X-Fixlet-Source-Release-Date") + 1
+    )
+
+
+def test_download_size_with_a_value_is_written():
+    bes = with_fields(task(), b"<DownloadSize>42</DownloadSize>\n")
+    _raw, item, _ancestors, _ = written(bes)
+    assert item.header_all("X-Fixlet-Download-Size") == ["42"]
+
+
+def analysis(property_text="true"):
+    """A small Analysis with one Property holding `property_text`."""
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<BES>\n<Analysis>\n'
+        "<Title>Example</Title>\n<Description>x</Description>\n"
+        "<Relevance>true</Relevance>\n<Source>Internal</Source>\n"
+        f'<Property Name="P" ID="1"><![CDATA[{property_text}]]></Property>\n'
+        "</Analysis>\n</BES>\n"
+    ).encode()
+
+
+def test_analysis_without_download_size_writes_no_header():
+    _raw, item, _ancestors, _ = written(analysis())
+    assert item.header("X-Fixlet-Download-Size") is None
+
+
+LOCKED = (
+    b'<SuccessCriteria Option="OriginalRelevance"></SuccessCriteria>\n'
+    b"<SuccessCriteriaLocked>true</SuccessCriteriaLocked>\n"
+)
+
+
+def locked_task():
+    return task().replace(
+        b"]]></ActionScript>\n</DefaultAction>",
+        b"]]></ActionScript>\n" + LOCKED + b"</DefaultAction>",
+    )
+
+
+def test_success_criteria_locked_is_not_written():
+    """A root drops it: neither its gathered FXF nor its REST export has it."""
+    raw, item, _ancestors, _ = written(locked_task())
+    assert b"Locked" not in raw
+    assert 'Option="OriginalRelevance"' in item.header("SuccessCriteria")
+
+
+def test_success_criteria_locked_alone_writes_no_success_criteria_header():
+    bes = locked_task().replace(LOCKED.split(b"\n")[0] + b"\n", b"")
+    _raw, item, _ancestors, _ = written(bes)
+    assert item.header("SuccessCriteria") is None
+
+
+# Body rules seen in a root's gathered FXF (2026-12-17), each pinned here.
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "  <P>Example.</P>  ",
+        "\n      <P>Example.</P>\n   ",
+        "\n\t\t\t<P>Example.</P>\n\t\t",  # review: tabs at the ends were kept
+    ],
+)
+def test_description_is_trimmed_between_message_markers(description):
+    _raw, item, _ancestors, _ = written(task(Description=description))
+    assert item.parts[0].body.splitlines()[0] == (
+        "<!-- StartBESFixletMessage --><P>Example.</P><!-- EndBESFixletMessage -->"
+    )
+
+
+SECOND_ACTION = (
+    b'<Action ID="Action2">\n'
+    b"<Description><PreLink>Or </PreLink><Link>this</Link><PostLink>.</PostLink>"
+    b"</Description>\n"
+    b'<ActionScript MIMEType="application/x-Fixlet-Windows-Shell">// two</ActionScript>\n'
+    b"</Action>\n"
+)
+
+
+def two_actions():
+    return task().replace(b"</DefaultAction>\n", b"</DefaultAction>\n" + SECOND_ACTION)
+
+
+def test_each_action_part_but_the_last_ends_with_an_extra_line_break():
+    """A root ends every action part but an item's last with a blank line."""
+    raw, _item, _ancestors, _ = written(two_actions())
+    assert b"\r\n// nothing\r\n\r\n--F7\r\n" in raw
+    assert b"\r\n// two\r\n--F7--\r\n" in raw
+
+
+def test_a_lone_action_part_gets_no_extra_line_break():
+    raw, _item, _ancestors, _ = written(task())
+    assert b"\r\n// nothing\r\n--F7--\r\n" in raw
+
+
+@pytest.mark.parametrize(
+    "text, body",
+    [
+        ("480 /* Default value */ else", "480   else"),  # the comment becomes a space
+        ('x | /* Default: */ "480"', 'x |   "480"'),
+        ("/* A note */ value of it", "value of it"),  # no space left at the start
+        ("value of it /* A note */", "value of it"),
+        ("a /* one */ b /* two */ c", "a   b   c"),
+        ("a /* one\ntwo */ b", "a   b"),
+    ],
+)
+def test_property_relevance_comments_are_removed(text, body):
+    """A root removes /* */ comments from Property relevance (as gathered)."""
+    raw, _item, _ancestors, _ = written(analysis(text))
+    assert f"\r\n\r\n{body}\r\n--AF7--".encode() in raw
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'exists file "/* not a comment */"',  # chosen: a string is left whole
+        "a /* never closed",
+        "a */ b",
+    ],
+)
+def test_property_text_without_a_whole_comment_is_written_as_is(text):
+    raw, _item, _ancestors, _ = written(analysis(text))
+    assert f"\r\n\r\n{text}\r\n--AF7--".encode() in raw
+
+
+def test_round_trip_of_the_body_rules_is_silent():
+    for bes in (
+        task(Description="  <P>Example.</P>\n  "),
+        two_actions(),
+        analysis("480 /* Default value */ else"),
+    ):
+        assert fxf.check_bes_round_trip(bes, ITEM_PATH) == [], bes
+
+
+def test_round_trip_reports_success_criteria_locked_as_lost():
+    """A real loss: the lock on the criteria is gone once gathered."""
+    issues = fxf.check_bes_round_trip(locked_task(), ITEM_PATH)
+    assert [i.code for i in issues] == ["E1025"]
+    assert "SuccessCriteriaLocked" in issues[0].message
 
 
 def test_domain_is_dropped():
@@ -1262,8 +1448,151 @@ def as_kind(bes, kind):
     )
 
 
-def test_baselines_are_not_written_in_v1():
-    assert fxf.bes_to_fxf(as_kind(task(), "Baseline"), ITEM_PATH) == (None, [])
+# Baselines, as a root's gathered FXF writes one (2026-12-17).
+
+
+def baseline(included="true", script="\nwait one\n\n  two\n"):
+    """A small Baseline of two components, the second in its relevance."""
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<BES>\n<Baseline>\n'
+        "<Title>Example Baseline</Title>\n"
+        "<Description><![CDATA[\n  <P>A baseline.</P>\n]]></Description>\n"
+        "<Relevance>exists client</Relevance>\n"
+        "<Source>Internal</Source>\n<SourceReleaseDate>2026-12-09</SourceReleaseDate>\n"
+        "<SANSID></SANSID>\n<Domain>BESC</Domain>\n"
+        "<BaselineComponentCollection>\n<BaselineComponentGroup>\n"
+        '<BaselineComponent Name="First &amp; one" IncludeInRelevance="false" '
+        'SourceID="5" ActionName="Action1">\n'
+        f'<ActionScript MIMEType="application/x-Fixlet-Windows-Shell"><![CDATA[{script}]]></ActionScript>\n'
+        '<SuccessCriteria Option="OriginalRelevance"></SuccessCriteria>\n'
+        "<Relevance><![CDATA[a < b]]></Relevance>\n"
+        "</BaselineComponent>\n"
+        f'<BaselineComponent Name="Second" IncludeInRelevance="{included}" '
+        'SourceID="6" ActionName="Action1">\n'
+        '<ActionScript MIMEType="application/x-sh"><![CDATA[echo two]]></ActionScript>\n'
+        '<Relevance>exists file "two"</Relevance>\n'
+        "</BaselineComponent>\n"
+        "</BaselineComponentGroup>\n</BaselineComponentCollection>\n"
+        "</Baseline>\n</BES>\n"
+    ).encode()
+
+
+def test_baseline_is_written_as_an_item():
+    raw, item, _ancestors, issues = written(baseline())
+    assert issues == []
+    assert item.header("X-Fixlet-Type") == "Baseline"
+    assert item.header("X-Fixlet-Default-Action") == "BaselineActionLinkContentID"
+    assert fxf.validate_fxf(raw) == []
+
+
+def test_baseline_link_and_its_empty_action_part():
+    raw, _item, _ancestors, _ = written(baseline())
+    assert (
+        b"\r\n<!-- StartBESFixletMessage --><P>A baseline.</P><!-- EndBESFixletMessage -->"
+        b"\r\n<!-- StartFixletButtonArea -->\r\n<!-- StartBESFixletPrelink -->Click "
+        b'<!-- EndBESFixletPrelink --><a href="cid:BaselineActionLinkContentID">'
+        b"<!-- StartBESFixletLink -->here<!-- EndBESFixletLink --></a>"
+        b"<!-- StartBESFixletPostlink --> to deploy this action group."
+        b"<!-- EndBESFixletPostlink --><!-- EndFixletButtonArea -->\r\n\r\n"
+        b"--F7\r\nContent-id: BaselineActionLinkContentID\r\n"
+        b"Content-Type: application/x-Fixlet-Windows-Shell\r\n\r\n\r\n--F7--\r\n"
+    ) in raw
+
+
+def test_baseline_headers_in_order():
+    _raw, item, _ancestors, _ = written(baseline())
+    assert [h.name for h in item.headers] == [
+        "Subject",
+        "X-Relevant-When",
+        "X-Relevant-When",
+        "X-Fixlet-ID",
+        "X-Fixlet-Category",
+        "X-Fixlet-Default-Action",
+        "X-Fixlet-Source",
+        "X-Fixlet-Source-Release-Date",
+        "X-Fixlet-Download-Size",
+        "componentsxml",
+        "X-Fixlet-Type",
+        "Content-Type",
+    ]
+    assert item.header("X-Fixlet-Download-Size") == ""
+
+
+def test_baseline_components_are_one_line_xml():
+    """Attributes in name order, no whitespace between elements, one CDATA
+    per ActionScript line (edge line breaks trimmed) joined by CR LF.
+    """
+    _raw, item, _ancestors, _ = written(baseline())
+    assert item.header("componentsxml") == (
+        '<?xml version="1.0" encoding="UTF-8"?><BaselineComponentCollection>'
+        "<BaselineComponentGroup>"
+        '<BaselineComponent ActionName="Action1" IncludeInRelevance="false" '
+        'Name="First &amp; one" SourceID="5">'
+        '<ActionScript MIMEType="application/x-Fixlet-Windows-Shell">'
+        "<![CDATA[wait one]]>&#x0D;&#x0A;<![CDATA[]]>&#x0D;&#x0A;<![CDATA[  two]]>"
+        "</ActionScript>"
+        '<SuccessCriteria Option="OriginalRelevance"></SuccessCriteria>'
+        "<Relevance><![CDATA[a < b]]></Relevance></BaselineComponent>"
+        '<BaselineComponent ActionName="Action1" IncludeInRelevance="true" '
+        'Name="Second" SourceID="6">'
+        '<ActionScript MIMEType="application/x-sh"><![CDATA[echo two]]></ActionScript>'
+        '<Relevance><![CDATA[exists file "two"]]></Relevance></BaselineComponent>'
+        "</BaselineComponentGroup></BaselineComponentCollection>"
+    )
+
+
+def test_cdata_end_in_a_baseline_script_is_split():
+    """A choice (no root output shows it): the usual way to hold ]]> in CDATA."""
+    bes = baseline(script="X").replace(b"<![CDATA[X]]>", b"a ]]&gt; b")
+    _raw, item, _ancestors, _ = written(bes)
+    assert "<![CDATA[a ]]]]><![CDATA[> b]]>" in item.header("componentsxml")
+
+
+@pytest.mark.parametrize("included", ["true", "1"])
+def test_baseline_relevance_gains_its_included_components(included):
+    _raw, item, _ancestors, _ = written(baseline(included=included))
+    assert item.header_all("X-Relevant-When") == [
+        "exists client",
+        '(exists true whose (if true then (exists file "two") else false))',
+    ]
+
+
+def test_included_components_relevance_is_joined_with_or():
+    bes = baseline().replace(
+        b'IncludeInRelevance="false"', b'IncludeInRelevance="true"'
+    )
+    _raw, item, _ancestors, _ = written(bes)
+    assert item.header_all("X-Relevant-When")[1] == (
+        "(exists true whose (if true then (a < b) else false)) OR "
+        '(exists true whose (if true then (exists file "two") else false))'
+    )
+
+
+def test_included_component_without_relevance_adds_nothing():
+    """Review: it gave `(if true then () else false)`, which is not relevance.
+
+    A choice (no root output shows one): such a component adds no term.
+    """
+    bes = baseline().replace(b'<Relevance>exists file "two"</Relevance>\n', b"")
+    assert b"exists file" not in bes
+    raw, item, _ancestors, issues = written(bes)
+    assert item.header_all("X-Relevant-When") == ["exists client"]
+    assert issues == []
+    assert fxf.validate_fxf(raw) == []
+
+
+def test_included_component_with_empty_relevance_adds_nothing():
+    bes = baseline().replace(
+        b'<Relevance>exists file "two"</Relevance>', b"<Relevance>  </Relevance>"
+    )
+    _raw, item, _ancestors, _ = written(bes)
+    assert item.header_all("X-Relevant-When") == ["exists client"]
+
+
+@pytest.mark.parametrize("included", ["false", "0"])
+def test_baseline_with_no_included_component_gains_no_relevance(included):
+    _raw, item, _ancestors, _ = written(baseline(included=included))
+    assert item.header_all("X-Relevant-When") == ["exists client"]
 
 
 def test_e1023_computer_group_is_not_written():
@@ -1383,6 +1712,203 @@ def test_newline_outside_relevance_strings_is_fine():
     assert issues == []
 
 
+# Site rules seen in a root's gathered FXFs (2026-12-17), each pinned here.
+
+
+def make_site(tmp_path, files):
+    """A repository site checkout; `files` maps paths under Content to bytes."""
+    (tmp_path / "siteConfig.xml").write_text(
+        "<SiteConfig><BesFileDir>Content</BesFileDir></SiteConfig>"
+    )
+    for name, data in files.items():
+        path = tmp_path / "Content" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return tmp_path
+
+
+def digest_xml(relevance=None, period=None, child_period=None):
+    parts = ['<?xml version="1.0" encoding="UTF-8"?>\n<Digest>\n']
+    if relevance is not None:
+        parts.append(f"  <Relevance>{relevance}</Relevance>\n")
+    if period is not None:
+        parts.append(
+            f"  <DigestRelevanceEvaluationPeriod>{period}</DigestRelevanceEvaluationPeriod>\n"
+        )
+    if child_period is not None:
+        parts.append(
+            f"  <ChildEvaluationPeriod>{child_period}</ChildEvaluationPeriod>\n"
+        )
+    parts.append("</Digest>\n")
+    return "".join(parts).encode()
+
+
+def digests(raw):
+    """Every digest of an FXF, in document order."""
+    found = []
+
+    def walk(part):
+        found.append(part)
+        for child in part.children:
+            if child.content_type == "message/rfc822" and child.inner is not None:
+                child = child.inner
+            if child.content_type == "multipart/digest":
+                walk(child)
+
+    walk(fxf.parse_fxf(raw).root)
+    return found
+
+
+def item_ids(raw):
+    return [i.header("X-Fixlet-ID") for i, _a in fxf.parse_fxf(raw).walk_items()]
+
+
+def test_subfolders_come_before_a_folders_own_items(tmp_path):
+    """A root writes a folder's sub-digests first, then its own items."""
+    site = make_site(
+        tmp_path,
+        {"Top/1 A.bes": task(), "Top/Sub/2 B.bes": task(), "Top/3 C.bes": task()},
+    )
+    built, _issues = fxf.build_site_fxf(site, "Top")
+    assert item_ids(built) == ["2", "1", "3"]
+    assert [d.header("Subject") for d in digests(built)] == ["Top", "Sub"]
+
+
+def test_digest_xml_sets_its_folders_relevance_and_periods(tmp_path):
+    site = make_site(
+        tmp_path,
+        {
+            "Top/Sub/2 B.bes": task(),
+            "Top/Sub/digest.xml": digest_xml(
+                "windows of operating system", "PT15M", "PT1H"
+            ),
+        },
+    )
+    built, issues = fxf.build_site_fxf(site, "Top")
+    assert issues == []
+    sub = digests(built)[1]
+    assert [(h.name, h.value) for h in sub.headers][:5] == [
+        ("MIME-Version", "1.0"),
+        ("Subject", "Sub"),
+        ("X-Relevant-When", "windows of operating system"),
+        ("X-Relevance-Evaluation-Period", "0:15:0"),
+        ("X-Relevance-Child-Evaluation-Period", "1:0:0"),
+    ]
+    assert fxf.validate_fxf(built) == []
+
+
+def test_digest_xml_relevance_is_flattened_and_stripped(tmp_path):
+    site = make_site(
+        tmp_path,
+        {
+            "Top/Sub/2 B.bes": task(),
+            "Top/Sub/digest.xml": digest_xml("\n  a\n  OR b\n"),
+        },
+    )
+    built, _issues = fxf.build_site_fxf(site, "Top")
+    assert digests(built)[1].header_all("X-Relevant-When") == ["a   OR b"]
+
+
+def test_digest_xml_without_periods_keeps_the_default_periods(tmp_path):
+    site = make_site(
+        tmp_path, {"Top/Sub/2 B.bes": task(), "Top/Sub/digest.xml": digest_xml("true")}
+    )
+    built, _issues = fxf.build_site_fxf(site, "Top")
+    sub = digests(built)[1]
+    assert sub.header("X-Relevance-Evaluation-Period") == "0:0:1"
+    assert sub.header("X-Relevance-Child-Evaluation-Period") == "0:0:1"
+
+
+def test_a_top_folders_digest_xml_is_not_applied(tmp_path):
+    """A choice: no root output shows a top folder with a digest.xml."""
+    site = make_site(
+        tmp_path, {"Top/1 A.bes": task(), "Top/digest.xml": digest_xml("false", "PT1H")}
+    )
+    built, _issues = fxf.build_site_fxf(site, "Top")
+    top = digests(built)[0]
+    assert top.header_all("X-Relevant-When") == []
+    assert top.header("X-Relevance-Evaluation-Period") == "0:0:1"
+
+
+def test_a_folder_of_only_digest_xml_writes_no_digest(tmp_path):
+    site = make_site(
+        tmp_path,
+        {
+            "Top/Empty/digest.xml": digest_xml("true"),
+            "Top/Sub/2 B.bes": task(),
+        },
+    )
+    built, _issues = fxf.build_site_fxf(site, "Top")
+    assert [(d.header("Subject"), d.boundary) for d in digests(built)] == [
+        ("Top", "D1D"),
+        ("Sub", "D2D"),
+    ]
+
+
+def test_digest_numbers_run_across_the_site_in_folder_order(tmp_path):
+    """A root numbers digests across all of a site's FXFs, folder by folder.
+
+    Seen: Fixtures.fxf used D1D-D6D and Universal.fxf then began at D7D.
+    """
+    site = make_site(
+        tmp_path,
+        {
+            "Fixtures/101 A.bes": task(),
+            "Fixtures/Analyses/104 B.bes": task(),
+            "Fixtures/Tasks/102 C.bes": task(),
+            "Fixtures/OnlyDigest/digest.xml": digest_xml("true"),
+            "superseded/digest.xml": digest_xml("true"),
+            "Universal/Analyses/1 D.bes": task(),
+        },
+    )
+    fixtures, _ = fxf.build_site_fxf(site, "Fixtures")
+    universal, _ = fxf.build_site_fxf(site, "Universal")
+    assert [d.boundary for d in digests(fixtures)] == ["D1D", "D2D", "D3D"]
+    assert [d.boundary for d in digests(universal)] == ["D4D", "D5D"]
+
+
+def test_malformed_digest_xml_is_a_value_error(tmp_path):
+    """Review: an XMLSyntaxError escaped; the docstring promises ValueError."""
+    site = make_site(
+        tmp_path, {"Top/Sub/2 B.bes": task(), "Top/Sub/digest.xml": b"<Digest>"}
+    )
+    with pytest.raises(ValueError, match="digest.xml"):
+        fxf.build_site_fxf(site, "Top")
+
+
+@pytest.mark.parametrize("relevance", ["", "   "])
+def test_empty_digest_xml_relevance_writes_no_header(tmp_path, relevance):
+    """Review: an empty Relevance wrote `X-Relevant-When: ` (E1012)."""
+    site = make_site(
+        tmp_path,
+        {
+            "Top/Sub/2 B.bes": task(),
+            "Top/Sub/digest.xml": digest_xml(relevance, "PT1H"),
+        },
+    )
+    built, _issues = fxf.build_site_fxf(site, "Top")
+    sub = digests(built)[1]
+    assert sub.header_all("X-Relevant-When") == []
+    assert sub.header("X-Relevance-Evaluation-Period") == "1:0:0"
+    assert fxf.validate_fxf(built) == []
+
+
+def test_each_fxf_round_trip_adds_a_line_to_all_but_the_last_action():
+    """Pinned (review): FXF -> BES -> FXF is not stable, as a root's is not.
+
+    A root ends all but the last action part with a blank line, and its REST
+    export keeps it; written again, the part gains one more. The round-trip
+    checks stay silent ("action-script-line-break").
+    """
+    raw = fxf.bes_to_fxf(two_actions(), ITEM_PATH)[0]
+    for blank_lines in (1, 2, 3):
+        assert b"// nothing" + b"\r\n" * (blank_lines + 1) + b"--F7\r\n" in raw
+        assert fxf.check_fxf_round_trip(raw) == []
+        item, ancestors = first_item(raw)
+        bes, _ = fxf.fxf_to_bes(item, ancestors)
+        raw = fxf.bes_to_fxf(bes, ITEM_PATH, folder=("Tasks",))[0]
+
+
 def test_build_site_skips_folders_with_no_content(tmp_path):
     (tmp_path / "siteConfig.xml").write_text(
         "<SiteConfig><BesFileDir>Content</BesFileDir></SiteConfig>"
@@ -1484,6 +2010,19 @@ TASK = task()
 TASK_TITLE_AMP = task(Title="A &amp; B")
 
 BES_RULES = {
+    # seen in a root's gathered FXF (2026-12-17)
+    "description-whitespace": (
+        (task(), task(Description="\n   <P>Example.</P>  \n")),
+        (task(), task(Description="<P> Example.</P>")),
+    ),
+    "action-script-line-break": (
+        (task(), task(ActionScript="// nothing\n")),
+        (task(), task(ActionScript="// nothing \n")),
+    ),
+    "property-comments": (
+        (analysis("true"), analysis("true /* always */")),
+        (analysis("true"), analysis("false /* never */")),
+    ),
     # review: BES.xsd gives ActionScript a default MIMEType
     "schema-default": (
         (TASK, TASK.replace(b' MIMEType="application/x-Fixlet-Windows-Shell"', b"")),
@@ -1636,6 +2175,37 @@ FXF_RULES = {
                 b"X-Relevant-When: exists client\r\nX-Relevant-When: true",
             ),
         ),
+    ),
+    # review: the BES-side rules had no FXF-side partner
+    "fxf-description-whitespace": (
+        (
+            MIN,
+            minimal_with(
+                b"Message --><P>Example.</P>", b"Message -->   <P>Example.</P>"
+            ),
+        ),
+        (
+            MIN,
+            minimal_with(b"Message --><P>Example.</P>", b"Message --><P> Example.</P>"),
+        ),
+    ),
+    "fxf-property-comments": (
+        (
+            written(analysis("true"))[0],
+            written(analysis("true"))[0].replace(
+                b"\r\n\r\ntrue\r\n--AF7--", b"\r\n\r\ntrue /* always */\r\n--AF7--"
+            ),
+        ),
+        (
+            written(analysis("true"))[0],
+            written(analysis("true"))[0].replace(
+                b"\r\n\r\ntrue\r\n--AF7--", b"\r\n\r\nfalse /* never */\r\n--AF7--"
+            ),
+        ),
+    ),
+    "fxf-action-part-line-break": (
+        (MIN, minimal_with(b"// nothing\r\n--F7--", b"// nothing\r\n\r\n--F7--")),
+        (MIN, minimal_with(b"// nothing\r\n--F7--", b"// nothing \r\n\r\n--F7--")),
     ),
     "fxf-empty-is-absent": (
         (MIN, minimal_with(b"X-Fixlet-Category: \r\n", b"")),
