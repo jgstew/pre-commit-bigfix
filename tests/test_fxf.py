@@ -1234,14 +1234,19 @@ def test_download_size_with_a_value_is_written():
     assert item.header_all("X-Fixlet-Download-Size") == ["42"]
 
 
-def test_analysis_without_download_size_writes_no_header():
-    bes = (
+def analysis(property_text="true"):
+    """A small Analysis with one Property holding `property_text`."""
+    return (
         '<?xml version="1.0" encoding="UTF-8"?>\n<BES>\n<Analysis>\n'
         "<Title>Example</Title>\n<Description>x</Description>\n"
         "<Relevance>true</Relevance>\n<Source>Internal</Source>\n"
-        '<Property Name="P" ID="1">true</Property>\n</Analysis>\n</BES>\n'
+        f'<Property Name="P" ID="1"><![CDATA[{property_text}]]></Property>\n'
+        "</Analysis>\n</BES>\n"
     ).encode()
-    _raw, item, _ancestors, _ = written(bes)
+
+
+def test_analysis_without_download_size_writes_no_header():
+    _raw, item, _ancestors, _ = written(analysis())
     assert item.header("X-Fixlet-Download-Size") is None
 
 
@@ -1269,6 +1274,83 @@ def test_success_criteria_locked_alone_writes_no_success_criteria_header():
     bes = locked_task().replace(LOCKED.split(b"\n")[0] + b"\n", b"")
     _raw, item, _ancestors, _ = written(bes)
     assert item.header("SuccessCriteria") is None
+
+
+# Body rules seen in a root's gathered FXF (2026-12-17), each pinned here.
+
+
+@pytest.mark.parametrize(
+    "description", ["  <P>Example.</P>  ", "\n      <P>Example.</P>\n   "]
+)
+def test_description_is_trimmed_between_message_markers(description):
+    _raw, item, _ancestors, _ = written(task(Description=description))
+    assert item.parts[0].body.splitlines()[0] == (
+        "<!-- StartBESFixletMessage --><P>Example.</P><!-- EndBESFixletMessage -->"
+    )
+
+
+SECOND_ACTION = (
+    b'<Action ID="Action2">\n'
+    b"<Description><PreLink>Or </PreLink><Link>this</Link><PostLink>.</PostLink>"
+    b"</Description>\n"
+    b'<ActionScript MIMEType="application/x-Fixlet-Windows-Shell">// two</ActionScript>\n'
+    b"</Action>\n"
+)
+
+
+def two_actions():
+    return task().replace(b"</DefaultAction>\n", b"</DefaultAction>\n" + SECOND_ACTION)
+
+
+def test_each_action_part_but_the_last_ends_with_an_extra_line_break():
+    """A root ends every action part but an item's last with a blank line."""
+    raw, _item, _ancestors, _ = written(two_actions())
+    assert b"\r\n// nothing\r\n\r\n--F7\r\n" in raw
+    assert b"\r\n// two\r\n--F7--\r\n" in raw
+
+
+def test_a_lone_action_part_gets_no_extra_line_break():
+    raw, _item, _ancestors, _ = written(task())
+    assert b"\r\n// nothing\r\n--F7--\r\n" in raw
+
+
+@pytest.mark.parametrize(
+    "text, body",
+    [
+        ("480 /* Default value */ else", "480   else"),  # the comment becomes a space
+        ('x | /* Default: */ "480"', 'x |   "480"'),
+        ("/* A note */ value of it", "value of it"),  # no space left at the start
+        ("value of it /* A note */", "value of it"),
+        ("a /* one */ b /* two */ c", "a   b   c"),
+        ("a /* one\ntwo */ b", "a   b"),
+    ],
+)
+def test_property_relevance_comments_are_removed(text, body):
+    """A root removes /* */ comments from Property relevance (as gathered)."""
+    raw, _item, _ancestors, _ = written(analysis(text))
+    assert f"\r\n\r\n{body}\r\n--AF7--".encode() in raw
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'exists file "/* not a comment */"',  # chosen: a string is left whole
+        "a /* never closed",
+        "a */ b",
+    ],
+)
+def test_property_text_without_a_whole_comment_is_written_as_is(text):
+    raw, _item, _ancestors, _ = written(analysis(text))
+    assert f"\r\n\r\n{text}\r\n--AF7--".encode() in raw
+
+
+def test_round_trip_of_the_body_rules_is_silent():
+    for bes in (
+        task(Description="  <P>Example.</P>\n  "),
+        two_actions(),
+        analysis("480 /* Default value */ else"),
+    ):
+        assert fxf.check_bes_round_trip(bes, ITEM_PATH) == [], bes
 
 
 def test_round_trip_reports_success_criteria_locked_as_lost():
@@ -1582,6 +1664,19 @@ TASK = task()
 TASK_TITLE_AMP = task(Title="A &amp; B")
 
 BES_RULES = {
+    # seen in a root's gathered FXF (2026-12-17)
+    "description-whitespace": (
+        (task(), task(Description="\n   <P>Example.</P>  \n")),
+        (task(), task(Description="<P> Example.</P>")),
+    ),
+    "action-script-line-break": (
+        (task(), task(ActionScript="// nothing\n")),
+        (task(), task(ActionScript="// nothing \n")),
+    ),
+    "property-comments": (
+        (analysis("true"), analysis("true /* always */")),
+        (analysis("true"), analysis("false /* never */")),
+    ),
     # review: BES.xsd gives ActionScript a default MIMEType
     "schema-default": (
         (TASK, TASK.replace(b' MIMEType="application/x-Fixlet-Windows-Shell"', b"")),
