@@ -257,7 +257,14 @@ def bes_task(
     description="<P>Example.</P>",
     relevance="exists client",
     extra="",
+    action_description=True,
 ):
+    link = (
+        "<Description><PreLink>Click </PreLink><Link>here</Link>"
+        "<PostLink> to deploy this action.</PostLink></Description>\n"
+        if action_description
+        else ""
+    )
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<BES xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
@@ -269,11 +276,29 @@ def bes_task(
         "<Source>Internal</Source>\n"
         f"{extra}"
         '<DefaultAction ID="Action1">\n'
+        f"{link}"
         '<ActionScript MIMEType="application/x-Fixlet-Windows-Shell">// nothing</ActionScript>\n'
         "</DefaultAction>\n"
         "</Task>\n"
         "</BES>\n"
     ).encode("utf-8")
+
+
+# passes BES.xsd, but a root's repository-site validation rejects it (E1023)
+COMPUTER_GROUP = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<BES xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+    'xsi:noNamespaceSchemaLocation="BES.xsd">\n'
+    "<ComputerGroup>\n"
+    "<Title>Example Group</Title>\n"
+    "<Domain>BESC</Domain>\n"
+    "<JoinByIntersection>true</JoinByIntersection>\n"
+    '<SearchComponentRelevance Comparison="IsTrue">\n'
+    "<Relevance>exists client</Relevance>\n"
+    "</SearchComponentRelevance>\n"
+    "</ComputerGroup>\n"
+    "</BES>\n"
+).encode("utf-8")
 
 
 def minimal_with(old, new):
@@ -296,6 +321,7 @@ CODE_CASES.update(
         "E1020": (BES_NAME, bes_task(title="Item\nExample")),
         "E1021": (GROUP_RELEVANCE.name, GROUP_RELEVANCE.read_bytes()),
         "E1022": (BES_NAME, bes_task(title="Item \u2603 Example")),
+        "E1023": (BES_NAME, COMPUTER_GROUP),
         "E1024": (
             "E1024.fxf",
             minimal_with(
@@ -304,6 +330,7 @@ CODE_CASES.update(
             ),
         ),
         "E1025": (BES_NAME, bes_task(extra="<Delay>PT1H</Delay>\n")),
+        "E1026": (BES_NAME, bes_task(action_description=False)),
         "W1020": (BES_NAME, bes_task(description="<P>\u2603</P>")),
         "W1021": (
             BES_NAME,
@@ -527,6 +554,15 @@ def test_release_notes_announce_the_hook_in_the_release_that_added_it():
     section = notes.split("## v2.6.0\n", 1)[1].split("\n## ", 1)[0]
     assert HOOK_ID in section
     assert "### Added" in section
+
+
+@pytest.mark.parametrize("code", ["E1023", "E1026"])
+def test_bes_that_passes_the_schema_but_a_root_rejects_is_reported(code):
+    """Both were seen on a root (2026-12-17) to fail a repository site's sync."""
+    from pre_commit_bigfix import bes_common
+
+    name, raw = CODE_CASES[code]
+    assert bes_common.schema_errors(raw, name) == []
 
 
 def test_bes_that_fails_the_schema_is_left_to_bes_schema_validate(tmp_path, capsys):
