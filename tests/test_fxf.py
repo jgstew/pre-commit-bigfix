@@ -2760,11 +2760,11 @@ def test_digest_part_with_explicit_message_rfc822_is_the_item():
     ],
     ids=["url-anchor", "prelink", "anchor", "cid-quote", "message"],
 )
-def test_crafted_html_is_checked_in_linear_time(raw):
+def test_crafted_html_is_checked_in_linear_time(raw, time_budget):
     start = time.monotonic()
     fxf.validate_fxf(raw)
     fxf.check_fxf_round_trip(raw)
-    assert time.monotonic() - start < 3
+    assert time.monotonic() - start < time_budget(3)
 
 
 PRE, END_PRE = "<!-- StartBESFixletPrelink -->", "<!-- EndBESFixletPrelink -->"
@@ -2834,33 +2834,33 @@ def timed(check, *args):
     return result, time.monotonic() - start
 
 
-def test_many_sibling_elements_compare_in_linear_time():
+def test_many_sibling_elements_compare_in_linear_time(time_budget):
     bes = TASK.replace(b"<Domain>", mime_fields(20000) + b"<Domain>")
     issues, seconds = timed(fxf.check_bes_round_trip, bes, ITEM_PATH)
-    assert issues == [] and seconds < 5
+    assert issues == [] and seconds < time_budget(5)
 
 
-def test_many_changed_elements_report_in_linear_time():
+def test_many_changed_elements_report_in_linear_time(time_budget):
     bes = TASK.replace(b"<Domain>", mime_fields(20000, "a:b") + b"<Domain>")
     issues, seconds = timed(fxf.check_bes_round_trip, bes, ITEM_PATH)
-    assert len(issues) == 40000 and seconds < 5  # each Name and Value
+    assert len(issues) == 40000 and seconds < time_budget(5)  # each Name and Value
 
 
-def test_a_long_description_compares_in_linear_time():
+def test_a_long_description_compares_in_linear_time(time_budget):
     bes = task(Description="<P>" + "word " * 1000000 + "</P>")
     issues, seconds = timed(fxf.check_bes_round_trip, bes, ITEM_PATH)
-    assert issues == [] and seconds < 3
+    assert issues == [] and seconds < time_budget(3)
 
 
-def test_a_header_folded_over_many_lines_parses_in_linear_time():
+def test_a_header_folded_over_many_lines_parses_in_linear_time(time_budget):
     raw = minimal_with(SUBJECT, SUBJECT + b" x\r\n" * 1000000)
     issues, seconds = timed(fxf.validate_fxf, raw)
-    assert [i.code for i in issues] == ["E1015"] and seconds < 8
+    assert [i.code for i in issues] == ["E1015"] and seconds < time_budget(8)
 
 
-def test_many_repeated_headers_compare_in_linear_time():
+def test_many_repeated_headers_compare_in_linear_time(time_budget):
     raw = minimal_with(
         SUBJECT, SUBJECT + b"".join(b"Subject: s%d\r\n" % n for n in range(20000))
     )
     issues, seconds = timed(fxf.check_fxf_round_trip, raw)
-    assert len(issues) == 20000 and seconds < 5
+    assert len(issues) == 20000 and seconds < time_budget(5)

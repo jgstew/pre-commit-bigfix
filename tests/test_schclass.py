@@ -314,3 +314,88 @@ def test_load_default_schema_has_https_and_surrender():
 def test_override_file_exists_and_parses():
     schema = schclass.load_schclass_files([OVERRIDES])
     assert "surrender device id" in schema.classes["keywords"].token_tags
+
+
+# --- characterization (#79): edge cases pinned as they behave today ---------
+#
+# schclass.py is due to move to bigfix-content-common. These pin what the
+# loader does today on inputs the vendored grammar never exercises, so a move
+# that changes any of it fails here first.
+
+
+def _lex(*blocks):
+    """Build .schclass text from (key, value) tuples, one lexClass each."""
+    out = []
+    for block in blocks:
+        out.append("lexClass:")
+        out.extend(f"\t{key}\t= {value}" for key, value in block)
+    return "\n".join(out) + "\n"
+
+
+def test_root_prefers_parent_file_even_when_not_first():
+    schema = schclass.parse_schclass_text(
+        _lex(
+            [("name", "a"), ("parent", "b")], [("name", "b"), ("parent:file", "<*.x>")]
+        )
+    )
+    assert schema.root().name == "b"
+
+
+def test_root_falls_back_to_the_first_class_without_parents():
+    schema = schclass.parse_schclass_text(
+        _lex([("name", "child"), ("parent", "top")], [("name", "top")])
+    )
+    assert schema.root().name == "top"
+
+
+def test_root_falls_back_to_the_first_class_when_every_class_has_parents():
+    schema = schclass.parse_schclass_text(
+        _lex([("name", "a"), ("parent", "b")], [("name", "b"), ("parent", "a")])
+    )
+    assert schema.root().name == "a"
+
+
+def test_root_of_an_empty_schema_is_none():
+    assert schclass.parse_schclass_text("").root() is None
+
+
+def test_unterminated_quote_takes_the_rest_of_the_value():
+    schema = schclass.parse_schclass_text(
+        _lex([("name", "k"), ("token:tag", "'run, wait")])
+    )
+    assert schema.classes["k"].token_tags == ("run, wait",)
+
+
+def test_previous_tag_drops_bare_items_other_than_eol_and_specs():
+    schema = schclass.parse_schclass_text(
+        _lex([("name", "k"), ("previous:tag", "@EOL, other, @specs, 'x'")])
+    )
+    assert schema.classes["k"].previous_tags == ("@eol", "@specs", "x")
+
+
+def test_keys_before_the_first_lexclass_are_ignored():
+    schema = schclass.parse_schclass_text("name = stray\n" + _lex([("name", "k")]))
+    assert list(schema.classes) == ["k"]
+
+
+def test_lines_without_equals_inside_a_class_are_ignored():
+    schema = schclass.parse_schclass_text("lexClass:\n\tname = k\n\tjunk line\n")
+    assert list(schema.classes) == ["k"]
+    assert schema.classes["k"].attrs == {}
+
+
+def test_a_class_without_a_name_is_dropped():
+    schema = schclass.parse_schclass_text(
+        _lex([("parent", "x")], [("name", "k")], [("token:tag", "'y'")])
+    )
+    assert list(schema.classes) == ["k"]
+
+
+def test_merge_override_sets_parent_file():
+    base = schclass.parse_schclass_text(_lex([("name", "g")]))
+    override = schclass.parse_schclass_text(
+        _lex([("name", "g"), ("parent:file", "<*.y>")])
+    )
+    merged = schclass.merge_schemas(base, override)
+    assert merged.classes["g"].parent_file == "<*.y>"
+    assert base.classes["g"].parent_file is None

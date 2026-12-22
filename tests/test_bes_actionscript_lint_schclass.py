@@ -799,3 +799,30 @@ def test_w302_auto_fix_on_the_tag_line(tmp_path):
     _issues, fixed = linter.check_file(path, auto_fix=True)
     assert [c for _l, c, _m in fixed] == ["W302"]
     assert "<![CDATA[wait x]]>" in open(path, encoding="utf-8").read()
+
+
+# --- characterization (#79): _mask_heredocs, pinned as it behaves today -----
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        # no marker after the verb
+        ["createfile until", "x", "x"],
+        # the marker must be separated from the verb by a space or tab
+        ["createfile untilEOF", "x", "EOF"],
+    ],
+)
+def test_mask_heredocs_needs_a_separated_marker(lines):
+    assert linter._mask_heredocs(lines) == (lines, [])
+
+
+def test_mask_heredocs_blanks_the_body_and_the_marker_line():
+    lines = ["createfile until EOF", "a", "EOF", "b"]
+    assert linter._mask_heredocs(lines) == (["createfile until EOF", "", "", "b"], [])
+
+
+def test_mask_heredocs_tab_separated_marker_never_closed_is_e302():
+    masked, issues = linter._mask_heredocs(["createfile until\tEOF", "a"])
+    assert masked == ["createfile until\tEOF", ""]
+    assert [(line, code) for line, code, _msg in issues] == [(1, "E302")]

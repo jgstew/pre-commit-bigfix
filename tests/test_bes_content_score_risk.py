@@ -946,13 +946,15 @@ def test_description_tag_search_examples(text):
     ["<" * 40000, "<p " * 20000, "<script " * 12000, "<!--" * 15000],
     ids=["lt", "open-tag", "open-script", "open-comment"],
 )
-def test_unclosed_tags_in_a_description_are_scored_in_linear_time(description):
+def test_unclosed_tags_in_a_description_are_scored_in_linear_time(
+    description, time_budget
+):
     """W901's and W932's tag patterns tried every `<` up to the next `>`:
     a Description of 40000 `<` took 6 s, of 80000 four times that.
     """
     start = time.monotonic()
     hook.score_text(bes(description=description))
-    assert time.monotonic() - start < 1
+    assert time.monotonic() - start < time_budget(1)
 
 
 # --- W990 finds each createfile payload's end in linear time ----------------------
@@ -989,10 +991,10 @@ def test_large_heredocs_match_the_scan_to_each_marker(monkeypatch):
         assert got == _large_heredocs_reference(7, lines), lines
 
 
-def test_many_unclosed_createfiles_are_measured_in_linear_time():
+def test_many_unclosed_createfiles_are_measured_in_linear_time(time_budget):
     """Each `createfile until` scanned the rest of the script for its marker."""
     lines = ["createfile until END%d" % (n % 2) for n in range(20000)]
     start = time.monotonic()
     found = hook._Scanner(None, ())._large_heredocs(1, lines)
     assert len(found) == 20000 - hook.MAX_HEREDOC_LINES - 1
-    assert time.monotonic() - start < 0.5
+    assert time.monotonic() - start < time_budget(0.5)

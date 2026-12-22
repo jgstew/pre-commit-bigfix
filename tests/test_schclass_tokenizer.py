@@ -335,3 +335,159 @@ def test_empty_and_whitespace_only_input():
     assert tokenize("") == ([], [])
     tokens, errors = tokenize(" \t \n\n  \n")
     assert (tokens, errors) == ([], [])
+
+
+# --- characterization (#79): synthetic grammars, pinned as they behave today --
+#
+# schclass_tokenizer.py is due to move to bigfix-content-common. The real
+# ActionScript grammar never reaches these paths; small synthetic schemas pin
+# what the engine does on them today, so a move that changes any of it fails
+# here first.
+
+
+def _schema(*blocks):
+    """A root class `g` (parent:file) plus one lexClass per (key, value) list."""
+    text = "lexClass:\n\tname = g\n\tparent:file = <*.t>\n"
+    for block in blocks:
+        text += "lexClass:\n" + "".join(f"\t{k} = {v}\n" for k, v in block)
+    return schclass.parse_schclass_text(text)
+
+
+def _shape(schema, text):
+    tokens, errors = Tokenizer(schema).tokenize(text)
+    assert errors == []
+    return [(t.class_name, t.text, t.end_kind, t.keyword) for t in tokens]
+
+
+def test_an_empty_schema_tokenizes_everything_as_default():
+    assert _shape(schclass.Schema(), "ab cd") == [
+        ("default", "ab", "separator", None),
+        ("default", "cd", "separator", None),
+    ]
+
+
+def test_an_empty_token_literal_is_never_a_candidate():
+    schema = _schema([("name", "kw"), ("parent", "g"), ("token:tag", "'', 'run'")])
+    assert _shape(schema, "run x") == [
+        ("kw", "run", "token", "run"),
+        ("default", "x", "separator", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("a=b", [("default", "a=", "separator", None), ("kw", "b", "token", "b")]),
+        ("a-b", [("default", "a-b", "separator", None)]),
+    ],
+)
+def test_a_literal_previous_tag_must_directly_precede_the_token(text, expected):
+    schema = _schema(
+        [
+            ("name", "kw"),
+            ("parent", "g"),
+            ("token:tag", "'b'"),
+            ("previous:tag", "'='"),
+            ("token:start:separators", "'='"),
+        ]
+    )
+    assert _shape(schema, text) == expected
+
+
+@pytest.mark.parametrize("text", ["b", "xb", "-b"])
+def test_previous_specs_rejects_start_of_text_and_word_characters(text):
+    # "-b" passes @specs but '-' is not one of the default start separators
+    schema = _schema(
+        [
+            ("name", "kw"),
+            ("parent", "g"),
+            ("token:tag", "'b'"),
+            ("previous:tag", "@specs"),
+        ]
+    )
+    assert _shape(schema, text) == [("default", text, "separator", None)]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # no @eol in token:start:separators: a keyword at line start is not one
+        (
+            "x\nrun",
+            [
+                ("default", "x", "separator", None),
+                ("default", "run", "separator", None),
+            ],
+        ),
+        # no @eol in token:end:separators: a keyword at line end is not one
+        ("run\n", [("default", "run", "separator", None)]),
+        # end of text needs no separator
+        ("run", [("kw", "run", "token", "run")]),
+    ],
+)
+def test_token_separators_without_eol(text, expected):
+    schema = _schema(
+        [
+            ("name", "kw"),
+            ("parent", "g"),
+            ("token:tag", "'run'"),
+            ("token:start:separators", "' '"),
+            ("token:end:separators", "' '"),
+        ]
+    )
+    assert _shape(schema, text) == expected
+
+
+PAREN_SCHEMA = _schema(
+    [
+        ("name", "paren"),
+        ("parent", "g"),
+        ("start:tag", "'('"),
+        ("end:tag", "')'"),
+        ("end:separators", "';'"),
+        ("children", "kw, str"),
+    ],
+    [
+        ("name", "kw"),
+        ("token:tag", "'run'"),
+        ("token:start:separators", "'(', ' '"),
+        ("token:end:separators", "')', ';'"),
+    ],
+    [("name", "str"), ("start:tag", "'\"'"), ("end:tag", "'\"'")],
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "(run)",
+            [
+                ("paren", "(", "child", None),
+                ("kw", "run", "token", "run"),
+                ("paren", ")", "tag", None),
+            ],
+        ),
+        (
+            '("a""b")',
+            [
+                ("paren", "(", "child", None),
+                ("str", '"a"', "tag", None),
+                ("str", '"b"', "tag", None),
+                ("paren", ")", "tag", None),
+            ],
+        ),
+        # the separator ends `paren` with nothing pending, so no paren token is
+        # emitted for it, and the unconsumed ';' falls to default
+        (
+            "(run;",
+            [
+                ("paren", "(", "child", None),
+                ("kw", "run", "token", "run"),
+                ("default", ";", "separator", None),
+            ],
+        ),
+    ],
+)
+def test_child_keywords_and_adjacent_child_states(text, expected):
+    assert _shape(PAREN_SCHEMA, text) == expected

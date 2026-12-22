@@ -712,18 +712,18 @@ def _close_checks_seconds(src):
     return time.monotonic() - start
 
 
-def test_a_long_run_of_spaces_is_checked_in_linear_time():
+def test_a_long_run_of_spaces_is_checked_in_linear_time(time_budget):
     """E215's pattern was cubic in a run of spaces anywhere in the file: one
     of 2500 in a Description took bes-conventions-check 6 s, 5000 took 50 s.
     """
     src = task(description="a" + " " * 2000 + "!")
-    assert _close_checks_seconds(src) < 1
+    assert _close_checks_seconds(src) < time_budget(1)
 
 
-def test_many_blank_lines_are_checked_in_linear_time():
+def test_many_blank_lines_are_checked_in_linear_time(time_budget):
     """W205's pattern was quadratic in a run of blank lines anywhere."""
     src = task(description="a" + "\n" * 8000 + "!")
-    assert _close_checks_seconds(src) < 1
+    assert _close_checks_seconds(src) < time_budget(1)
 
 
 # --- W206 prefetch shape --------------------------------------------------
@@ -1644,7 +1644,7 @@ def test_e223_plist_doctype_after_an_export_comment_clean(tmp_path):
     assert "E223" not in codes(tmp_path, content)
 
 
-def test_e223_many_comments_without_a_dtd_is_fast():
+def test_e223_many_comments_without_a_dtd_is_fast(time_budget):
     import time
 
     src = (
@@ -1654,7 +1654,7 @@ def test_e223_many_comments_without_a_dtd_is_fast():
     )
     start = time.perf_counter()
     assert checker.check_doctype(src) == []
-    assert time.perf_counter() - start < 0.5
+    assert time.perf_counter() - start < time_budget(0.5)
 
 
 def test_e223_can_be_disabled(tmp_path):
@@ -1698,12 +1698,12 @@ def test_w210_fix_strips_what_its_first_pattern_did():
         assert checker.fix_trailing_whitespace(src)[0] == expected, src
 
 
-def test_w210_fix_is_linear_in_a_run_of_spaces():
+def test_w210_fix_is_linear_in_a_run_of_spaces(time_budget):
     """The fix's pattern was tried from each space of a run not ending a line."""
     src = task(description="a" + " " * 40000 + "!")
     start = time.monotonic()
     assert checker.fix_trailing_whitespace(src) == (src, [])
-    assert time.monotonic() - start < 0.5
+    assert time.monotonic() - start < time_budget(0.5)
 
 
 # --- W212 / W213 Relevance: literal `false`, stray whitespace -------------
@@ -2673,12 +2673,14 @@ def test_relevance_literal_examples(value, literal):
     assert checker._relevance_literal(value) == literal
 
 
-def test_deeply_parenthesized_relevance_is_checked_in_linear_time(tmp_path):
+def test_deeply_parenthesized_relevance_is_checked_in_linear_time(
+    tmp_path, time_budget
+):
     depth = 600
     relevance = "(" * depth + 'true or exists file "/x"' + ")" * depth
     started = time.monotonic()
     got = codes(tmp_path, task(relevance=f"<![CDATA[{relevance}]]>"))
-    assert time.monotonic() - started < 1
+    assert time.monotonic() - started < time_budget(1)
     assert "E212" in got
 
 
