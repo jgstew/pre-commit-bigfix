@@ -3234,3 +3234,8 @@ def test_is_bes_file_characterization(path, expected):
 
 def test_split_arguments_quote_inside_a_substitution_does_not_toggle():
     assert validator._split_arguments('{"a} b c') == ['{"a}', "b", "c"]
+
+
+def test_iter_actionscript_bodies_keeps_the_body_unstripped():
+    raw = b"<BES><Task><ActionScript>\n x \n</ActionScript></Task></BES>"
+    assert list(validator._iter_actionscript_bodies(raw)) == [(1, "\n x \n")]
