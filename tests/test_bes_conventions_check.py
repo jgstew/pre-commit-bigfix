@@ -2954,3 +2954,45 @@ def test_e200_autofix_ignores_actionscript_text_inside_cdata(tmp_path):
     out, fixed = autofix(tmp_path, content)
     assert inner in out
     assert "E200" not in _fixed_codes(fixed)
+
+
+# --- characterization (#79): is_bes_file and check_action_mimetypes ----------
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("a.bes", True),
+        # unlike bes_actionscript_validate_script's copy, .ojo is not BES here
+        ("a.ojo", False),
+        ("a.BES", False),
+        ("a.bes.bak", False),
+        ("bes", False),
+    ],
+)
+def test_is_bes_file_characterization(path, expected):
+    assert checker.is_bes_file(path) is expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        # compared exactly: case and surrounding spaces both count
+        "application/x-fixlet-windows-shell",
+        " application/x-Fixlet-Windows-Shell",
+    ],
+)
+def test_e200_mimetype_compared_exactly(value):
+    issues = checker.check_action_mimetypes(
+        f'<ActionScript MIMEType="{value}">x</ActionScript>'
+    )
+    assert [(line, code) for line, code, _msg in issues] == [(1, "E200")]
+    assert f'MIMEType "{value}" is not one of' in issues[0][2]
+
+
+def test_e200_single_quoted_mimetype_reads_as_none():
+    issues = checker.check_action_mimetypes(
+        "<ActionScript MIMEType='application/x-sh'>x</ActionScript>"
+    )
+    assert [(line, code) for line, code, _msg in issues] == [(1, "E200")]
+    assert "ActionScript has no MIMEType" in issues[0][2]

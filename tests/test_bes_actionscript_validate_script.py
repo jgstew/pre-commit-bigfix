@@ -3184,3 +3184,53 @@ def test_tier1_line_fixes_are_idempotent(tmp_path):
 )
 def test_split_arguments_characterization(text, expected):
     assert validator._split_arguments(text) == expected
+
+
+# --- characterization (#79): _iter_actionscript_bodies and is_bes_file -------
+#
+# bes_actionscript_validate_prefetch has its own copies; they differ (see the
+# tests there), which the move upstream has to decide.
+
+
+def _one_script(attr):
+    return (
+        f"<BES>\n<Task>\n<ActionScript{attr}>x</ActionScript>\n</Task>\n</BES>"
+    ).encode()
+
+
+@pytest.mark.parametrize(
+    ("attr", "expected"),
+    [
+        ("", [(3, "x")]),
+        (' MIMEType="application/x-Fixlet-Windows-Shell"', [(3, "x")]),
+        # compared after strip() and lower()
+        (' MIMEType="application/x-fixlet-windows-shell"', [(3, "x")]),
+        (' MIMEType=" application/x-Fixlet-Windows-Shell "', [(3, "x")]),
+        (' MIMEType="application/x-sh"', []),
+    ],
+)
+def test_iter_actionscript_bodies_characterization(attr, expected):
+    assert list(validator._iter_actionscript_bodies(_one_script(attr))) == expected
+
+
+def test_iter_actionscript_bodies_empty_script_is_an_empty_body():
+    raw = b"<BES><Task><ActionScript/></Task></BES>"
+    assert list(validator._iter_actionscript_bodies(raw)) == [(1, "")]
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("a.bes", True),
+        ("a.ojo", True),
+        ("a.BES", False),
+        ("a.bes.bak", False),
+        ("bes", False),
+    ],
+)
+def test_is_bes_file_characterization(path, expected):
+    assert validator.is_bes_file(path) is expected
+
+
+def test_split_arguments_quote_inside_a_substitution_does_not_toggle():
+    assert validator._split_arguments('{"a} b c') == ['{"a}', "b", "c"]
