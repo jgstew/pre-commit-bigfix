@@ -1310,6 +1310,13 @@ def test_iter_actionscript_bodies_empty_script_is_an_empty_body():
     assert list(validator._iter_actionscript_bodies(raw)) == [(1, "")]
 
 
+def test_find_prefetch_lines_yields_the_stripped_line():
+    assert list(validator.find_prefetch_lines("  prefetch a \t\n\tprefetch b ")) == [
+        (1, "prefetch a", False),
+        (2, "prefetch b", False),
+    ]
+
+
 def test_find_prefetch_lines_treats_a_lone_cr_as_a_line_end():
     assert list(validator.find_prefetch_lines("prefetch a\rprefetch b")) == [
         (1, "prefetch a", False),
