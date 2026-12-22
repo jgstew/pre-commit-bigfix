@@ -42,8 +42,10 @@ jobs:
       - name: Test python import from src
         shell: bash
         run: python -c "import pre_commit_bigfix; print(pre_commit_bigfix.__version__)"
+      # pyyaml: test_run_all, test_bes_gather_check and the workflow tests
+      # importorskip it; without it they skip and coverage drops below the gate
       - name: Install test requirements
-        run: pip install pytest pytest-cov
+        run: pip install pytest pytest-cov pyyaml
       # Coverage (#79) runs on the 3.12 leg only: that leg installs the
       # analyzer, so every test runs there and fail_under in pyproject.toml
       # is measured against it. On 3.8 the analyzer tests skip and the total
@@ -51,9 +53,14 @@ jobs:
       - name: Run pytest with coverage
         if: matrix.py-version == '3.12'
         shell: bash
-        run: |
-          python -m pytest -q --cov --cov-report=term-missing
-          python -m coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+        run: python -m pytest -q --cov --cov-report=term-missing
+      # its own step, so the table is there exactly when the gate fails
+      - name: Coverage summary
+        if: always() && matrix.py-version == '3.12'
+        shell: bash
+        run: >-
+          python -m coverage report --format=markdown --fail-under=0
+          >> "$GITHUB_STEP_SUMMARY"
       - name: Run pytest
         if: matrix.py-version != '3.12'
         shell: bash

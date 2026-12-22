@@ -11,6 +11,8 @@ mustache-template skip, the E402 retired-unzip check and its auto-fix, and
 main()'s exit codes.
 """
 
+import hashlib
+
 import pytest
 
 from pre_commit_bigfix import bes_actionscript_validate_prefetch as validator
@@ -1177,8 +1179,6 @@ def test_https_hashes_refuses_a_redirect_off_https(monkeypatch):
 
 
 def test_https_hashes_of_a_file_shorter_than_the_limit(monkeypatch):
-    import hashlib
-
     monkeypatch.setattr(
         validator.urllib.request,
         "urlopen",
@@ -1189,3 +1189,129 @@ def test_https_hashes_of_a_file_shorter_than_the_limit(monkeypatch):
         hashlib.sha1(b"abc").hexdigest(),
         hashlib.sha256(b"abc").hexdigest(),
     )
+
+
+def test_https_hashes_notices_one_byte_too_many_across_chunks(monkeypatch):
+    monkeypatch.setattr(validator, "DOWNLOAD_CHUNK", 4)
+    monkeypatch.setattr(
+        validator.urllib.request,
+        "urlopen",
+        lambda *a, **k: _FakeResponse("https://e/x", b"a" * 20),
+    )
+    assert validator.https_hashes("https://e/x", 8) == (
+        9,
+        hashlib.sha1(b"a" * 9).hexdigest(),
+        hashlib.sha256(b"a" * 9).hexdigest(),
+    )
+
+
+# --- characterization (#79): verified_https_url, with both network calls stubbed
+
+_BODY = b"0123456789"
+_SHA1 = hashlib.sha1(_BODY).hexdigest()
+_SHA256 = hashlib.sha256(_BODY).hexdigest()
+
+
+@pytest.fixture
+def stub_https(monkeypatch):
+    """Serve `_BODY` from a fake https host; record the downloads."""
+    state = {"final": "https://e/x", "length": len(_BODY), "body": _BODY, "hashed": []}
+
+    def head(url):
+        return state["final"], state["length"]
+
+    def hashes(url, limit):
+        state["hashed"].append(url)
+        body = state["body"][: limit + 1]
+        return (
+            len(body),
+            hashlib.sha1(body).hexdigest(),
+            hashlib.sha256(body).hexdigest(),
+        )
+
+    monkeypatch.setattr(validator, "https_head", head)
+    monkeypatch.setattr(validator, "https_hashes", hashes)
+    return state
+
+
+def test_verified_https_url_accepts_uppercase_hashes(stub_https):
+    got = validator.verified_https_url(
+        "http://e/x", len(_BODY), _SHA1.upper(), _SHA256.upper()
+    )
+    assert got == "https://e/x"
+    assert stub_https["hashed"] == ["https://e/x"]
+
+
+def test_verified_https_url_accepts_an_uppercase_https_redirect(stub_https):
+    stub_https["final"] = "HTTPS://e/y"
+    assert validator.verified_https_url("http://e/x", len(_BODY), _SHA1, None)
+
+
+def test_verified_https_url_refuses_a_redirect_off_https(stub_https):
+    stub_https["final"] = "HTTP://e/x"
+    with pytest.raises(
+        ValueError, match=r"redirects to a non-https one \(HTTP://e/x\)"
+    ):
+        validator.verified_https_url("http://e/x", len(_BODY), _SHA1, None)
+    assert stub_https["hashed"] == []
+
+
+@pytest.mark.parametrize("length", [None, len(_BODY) + 1])
+def test_verified_https_url_checks_content_length_before_downloading(
+    stub_https, length
+):
+    stub_https["length"] = length
+    with pytest.raises(
+        ValueError, match=rf"Content-Length \({length}\).*nothing was downloaded"
+    ):
+        validator.verified_https_url("http://e/x", len(_BODY), _SHA1, None)
+    assert stub_https["hashed"] == []
+
+
+def test_verified_https_url_refuses_a_short_download(stub_https):
+    stub_https["body"] = _BODY[:-1]
+    with pytest.raises(ValueError, match=r"is 9 bytes, not 10"):
+        validator.verified_https_url("http://e/x", len(_BODY), _SHA1, None)
+
+
+@pytest.mark.parametrize(
+    ("sha1", "sha256", "which"),
+    [("0" * 40, None, "sha1"), (None, "0" * 64, "sha256"), (_SHA1, "0" * 64, "sha256")],
+)
+def test_verified_https_url_refuses_a_hash_mismatch(stub_https, sha1, sha256, which):
+    with pytest.raises(ValueError, match=rf"https copy's {which} does not match"):
+        validator.verified_https_url("http://e/x", len(_BODY), sha1, sha256)
+
+
+# --- characterization (#79): this module's own _iter_actionscript_bodies -----
+#
+# It differs from bes_actionscript_validate_script's copy: the MIMEType is
+# compared exactly here (no strip, no lower). Pinned as is; bigfix-content-common
+# decides which one moves.
+
+
+@pytest.mark.parametrize(
+    ("attr", "expected"),
+    [
+        ("", [(3, "x")]),
+        (' MIMEType="application/x-Fixlet-Windows-Shell"', [(3, "x")]),
+        (' MIMEType="application/x-fixlet-windows-shell"', []),
+        (' MIMEType=" application/x-Fixlet-Windows-Shell "', []),
+        (' MIMEType="application/x-sh"', []),
+    ],
+)
+def test_iter_actionscript_bodies_compares_mimetype_exactly(attr, expected):
+    raw = f"<BES>\n<Task>\n<ActionScript{attr}>x</ActionScript>\n</Task>\n</BES>"
+    assert list(validator._iter_actionscript_bodies(raw.encode())) == expected
+
+
+def test_iter_actionscript_bodies_empty_script_is_an_empty_body():
+    raw = b"<BES><Task><ActionScript/></Task></BES>"
+    assert list(validator._iter_actionscript_bodies(raw)) == [(1, "")]
+
+
+def test_find_prefetch_lines_treats_a_lone_cr_as_a_line_end():
+    assert list(validator.find_prefetch_lines("prefetch a\rprefetch b")) == [
+        (1, "prefetch a", False),
+        (2, "prefetch b", False),
+    ]

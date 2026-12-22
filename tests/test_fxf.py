@@ -2864,3 +2864,32 @@ def test_many_repeated_headers_compare_in_linear_time(time_budget):
     )
     issues, seconds = timed(fxf.check_fxf_round_trip, raw)
     assert len(issues) == 20000 and seconds < time_budget(5)
+
+
+# --- characterization (#79): _baseline_relevance, strip_relevance_comments ---
+
+
+@pytest.mark.parametrize(
+    ("value", "included"),
+    [(" true ", True), (" 1 ", True), ("TRUE", False), ("True", False)],
+)
+def test_baseline_relevance_include_flag_is_stripped_not_case_folded(value, included):
+    content = etree.fromstring(
+        f'<Baseline><BaselineComponent IncludeInRelevance="{value}">'
+        "<Relevance>r</Relevance></BaselineComponent></Baseline>"
+    )
+    expected = "(exists true whose (if true then (r) else false))" if included else ""
+    assert fxf._baseline_relevance(content) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # no whole comment: returned as is, not trimmed
+        ("  a /* open ", "  a /* open "),
+        # a whole comment: replaced by one space, then trimmed
+        (" a /* c */ b ", "a   b"),
+    ],
+)
+def test_strip_relevance_comments_trims_only_when_it_removed_one(text, expected):
+    assert fxf.strip_relevance_comments(text) == expected

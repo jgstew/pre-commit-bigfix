@@ -323,3 +323,25 @@ def test_conventions_auto_fix_without_validate_bes_xml_still_writes(tmp_path):
     assert b"</Title>   " not in path.read_bytes()
     assert "schema check unavailable" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+# --- characterization (#79): read_source edge cases, pinned as they are today
+
+
+@pytest.mark.parametrize(
+    ("raw", "src", "was_crlf"),
+    [
+        # a UTF-8 BOM is kept as U+FEFF (decoded as utf-8, not utf-8-sig)
+        (b"\xef\xbb\xbf<BES/>", "\ufeff<BES/>", False),
+        # a lone CR is a line ending too, but not a CRLF
+        (b"a\rb", "a\nb", False),
+        # undecodable bytes are replaced, not dropped
+        (b"a\xffb", "a\ufffdb", False),
+        # any CRLF at all marks the file CRLF
+        (b"a\r\nb\nc", "a\nb\nc", True),
+    ],
+)
+def test_read_source_characterization(tmp_path, raw, src, was_crlf):
+    path = tmp_path / "x.bes"
+    path.write_bytes(raw)
+    assert bes_common.read_source(str(path)) == (raw, src, was_crlf)
