@@ -14,6 +14,25 @@ build-backend = "setuptools.build_meta"
 pythonpath = ["."]
 testpaths = ["tests"]
 
+# Coverage (#79). Read by `python -m pytest --cov`; pytest-cov pulls in
+# coverage[toml], so Python 3.8-3.10 read this table too. fail_under is a
+# ratchet: raise it when tests push the total up, never lower it to pass.
+# It is measured on the CI leg that runs every test (3.12): on 3.8 the
+# analyzer is not installed, bes_relevance_lint's tests skip, and the
+# total is lower. Baseline when this was added: 96.11% (lines and branches
+# together); with #79's characterization tests: 96.55%.
+[tool.coverage.run]
+source = ["pre_commit_bigfix"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]
+fail_under = 96.5
+
 [tool.ruff]
 exclude = ["tests/"]
 

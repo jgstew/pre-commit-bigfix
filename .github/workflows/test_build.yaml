@@ -42,11 +42,22 @@ jobs:
       - name: Test python import from src
         shell: bash
         run: python -c "import pre_commit_bigfix; print(pre_commit_bigfix.__version__)"
-      - name: Run pytest
+      - name: Install test requirements
+        run: pip install pytest pytest-cov
+      # Coverage (#79) runs on the 3.12 leg only: that leg installs the
+      # analyzer, so every test runs there and fail_under in pyproject.toml
+      # is measured against it. On 3.8 the analyzer tests skip and the total
+      # is lower, so that leg runs the suite without the coverage gate.
+      - name: Run pytest with coverage
+        if: matrix.py-version == '3.12'
         shell: bash
         run: |
-          pip install pytest
-          python -m pytest -q
+          python -m pytest -q --cov --cov-report=term-missing
+          python -m coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+      - name: Run pytest
+        if: matrix.py-version != '3.12'
+        shell: bash
+        run: python -m pytest -q
       - name: Install build tools
         run: pip install setuptools wheel build
       - name: Get version from setup.cfg

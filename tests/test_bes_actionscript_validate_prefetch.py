@@ -1111,3 +1111,81 @@ def test_https_hashes_stops_past_the_expected_size(monkeypatch):
     assert size == 101
     assert sha1 == hashlib.sha1(b"a" * 101).hexdigest()
     assert sha256 == hashlib.sha256(b"a" * 101).hexdigest()
+
+
+# --- characterization (#79): the W207 network helpers, with urlopen mocked ---
+
+
+# The autouse `_no_real_network` fixture stubs `https_head` for every test;
+# this is the real one, kept at import time (before any fixture runs), for
+# the tests of its own logic below, which mock urlopen one layer down instead.
+_REAL_HTTPS_HEAD = validator.https_head
+
+
+class _FakeResponse:
+    """Stand-in for urlopen's response: no real HTTP in these tests."""
+
+    def __init__(self, url, body=b"", headers=None):
+        self.url, self.body, self.headers = url, body, headers or {}
+
+    def geturl(self):
+        return self.url
+
+    def read(self, amount):
+        chunk, self.body = self.body[:amount], self.body[amount:]
+        return chunk
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"Content-Length": "123"}, 123),
+        ({"Content-Length": " 12 "}, 12),
+        ({"Content-Length": "abc"}, None),
+        ({"Content-Length": "-1"}, None),
+        ({}, None),
+    ],
+)
+def test_https_head_returns_final_url_and_length(monkeypatch, headers, expected):
+    seen = []
+
+    def fake_urlopen(request, timeout):
+        seen.append((request.get_method(), request.full_url, timeout))
+        return _FakeResponse("https://e/final", headers=headers)
+
+    monkeypatch.setattr(validator.urllib.request, "urlopen", fake_urlopen)
+    assert _REAL_HTTPS_HEAD("https://e/x") == ("https://e/final", expected)
+    assert seen == [("HEAD", "https://e/x", validator.NETWORK_TIMEOUT)]
+
+
+def test_https_hashes_refuses_a_redirect_off_https(monkeypatch):
+    monkeypatch.setattr(
+        validator.urllib.request,
+        "urlopen",
+        lambda *a, **k: _FakeResponse("HTTP://e/x", b"data"),
+    )
+    with pytest.raises(
+        ValueError, match=r"redirected to a non-https URL \(HTTP://e/x\)"
+    ):
+        validator.https_hashes("https://e/x", 4)
+
+
+def test_https_hashes_of_a_file_shorter_than_the_limit(monkeypatch):
+    import hashlib
+
+    monkeypatch.setattr(
+        validator.urllib.request,
+        "urlopen",
+        lambda *a, **k: _FakeResponse("HTTPS://e/x", b"abc"),
+    )
+    assert validator.https_hashes("https://e/x", 100) == (
+        3,
+        hashlib.sha1(b"abc").hexdigest(),
+        hashlib.sha256(b"abc").hexdigest(),
+    )

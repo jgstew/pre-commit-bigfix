@@ -713,14 +713,14 @@ def test_e512_names_the_first_declaration_it_clashes_with(items, first_lines):
     assert lines == first_lines
 
 
-def test_many_mirrors_of_one_download_are_linear_time():
+def test_many_mirrors_of_one_download_are_linear_time(time_budget):
     """Each declaration of a name was compared with every earlier one."""
     body = "\n".join(
         ["begin prefetch block"] + [_item("a", "1")] * 12000 + ["end prefetch block"]
     )
     start = time.monotonic()
     assert "E512" not in codes(validator.check_actionscript(body))
-    assert time.monotonic() - start < 3  # was 10 s; now about 0.4 s
+    assert time.monotonic() - start < time_budget(3)  # was 10 s; now about 0.4 s
 
 
 # --- W507: __Download reference with no producer -------------------------------
@@ -1159,12 +1159,12 @@ def test_e516_names_the_first_assignment_on_the_same_branch():
     ]
 
 
-def test_one_parameter_set_in_many_ifs_is_linear_time():
+def test_one_parameter_set_in_many_ifs_is_linear_time(time_budget):
     """Each assignment was compared with every earlier one of the name."""
     body = 'if {true}\nparameter "x" = "1"\nendif\n' * 18000
     start = time.monotonic()
     assert "E516" not in codes(validator.check_actionscript(body))
-    assert time.monotonic() - start < 3.5  # was 10 s; now about 0.7 s
+    assert time.monotonic() - start < time_budget(3.5)  # was 10 s; now about 0.7 s
 
 
 # --- E517: parameter referenced before its assignment ---------------------------
@@ -2666,15 +2666,15 @@ def test_exists_before_reads_the_tail_as_the_regex_does():
         assert validator._exists_before(text, end) is expected, (text, end)
 
 
-def test_many_parameter_references_on_one_line_are_linear_time(tmp_path):
+def test_many_parameter_references_on_one_line_are_linear_time(tmp_path, time_budget):
     """Each reference searched the whole line before it for `exists (`."""
     body = 'parameter "x" = "1"\nwait echo ' + '{parameter "x"}' * 8000
     start = time.monotonic()
     assert issues_for(tmp_path, bes(body)) == []
-    assert time.monotonic() - start < 1.5
+    assert time.monotonic() - start < time_budget(1.5)
 
 
-def test_w508_in_a_file_of_many_tasks_is_linear_time(tmp_path):
+def test_w508_in_a_file_of_many_tasks_is_linear_time(tmp_path, time_budget):
     """A file of many Tasks, each setting and using a parameter, is fast.
 
     bigfix-content has a 13 MB file of 6060 Tasks. W508 searched the whole
@@ -2695,7 +2695,7 @@ def test_w508_in_a_file_of_many_tasks_is_linear_time(tmp_path):
     start = time.monotonic()
     issues = issues_for(tmp_path, content)
     assert codes(issues) == ["W508"] and "Lone" in issues[0][2]
-    assert time.monotonic() - start < 2
+    assert time.monotonic() - start < time_budget(2)
 
 
 # --- E525: folder create / folder delete path must be quoted ---------------------
@@ -3163,3 +3163,24 @@ def test_tier1_line_fixes_are_idempotent(tmp_path):
     assert sorted(codes(first)) == ["E521", "E524", "W505"]
     _i, second, again = _fix(tmp_path, text)
     assert second == [] and again == text
+
+
+# --- characterization (#79): _split_arguments, pinned as it behaves today ----
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("", []),
+        ("   ", []),
+        ("  a   b ", ["a", "b"]),
+        ('a "b c" {x y} d', ["a", '"b c"', "{x y}", "d"]),
+        ("{a {b} c} d", ["{a {b} c}", "d"]),
+        # a stray } outside a substitution is an ordinary character
+        ("a } b", ["a", "}", "b"]),
+        # an unclosed quote keeps the rest of the text in one argument
+        ('"a b', ['"a b']),
+    ],
+)
+def test_split_arguments_characterization(text, expected):
+    assert validator._split_arguments(text) == expected
