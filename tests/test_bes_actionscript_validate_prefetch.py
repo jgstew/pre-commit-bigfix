@@ -1322,3 +1322,8 @@ def test_find_prefetch_lines_treats_a_lone_cr_as_a_line_end():
         (1, "prefetch a", False),
         (2, "prefetch b", False),
     ]
+
+
+def test_iter_actionscript_bodies_keeps_the_body_unstripped():
+    raw = b"<BES><Task><ActionScript>\n x \n</ActionScript></Task></BES>"
+    assert list(validator._iter_actionscript_bodies(raw)) == [(1, "\n x \n")]
