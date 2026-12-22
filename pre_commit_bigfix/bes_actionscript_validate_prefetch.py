@@ -324,6 +324,16 @@ def current_unzip_prefetch(line):
     return prefetch_from_dictionary(values, prefetch_type)
 
 
+def _parses(line):
+    """Say whether `parse_prefetch()` recognizes `line` as a prefetch at all."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # its warnings are reported elsewhere
+        try:
+            return bool(parse_prefetch(line).get("prefetch_type"))
+        except (AttributeError, TypeError, ValueError):
+            return False
+
+
 def has_sha256(line):
     """Say whether `line` already carries a sha256 (of any length: E400 owns that)."""
     return "sha256" in line.lower()
@@ -442,7 +452,13 @@ def validate_prefetch_line(line):
     issues = []
     # a missing sha1 escalates sha256 to mandatory upstream, so the "sha256 is
     # missing" reason can arrive as either a warning or the failure reason.
-    if any(_is_missing(message, "sha256") for message in messages):
+    # bigfix_prefetch 2.7.0 stops at the first hard error and no longer says
+    # sha256 is missing then, so a line upstream can parse is checked too:
+    # E401 must not depend on which other defects upstream happened to report.
+    # A line it cannot parse at all stays E400 alone, as before.
+    if any(_is_missing(message, "sha256") for message in messages) or (
+        not has_sha256(line) and _parses(line_to_validate)
+    ):
         issues.append(
             (
                 "E401",

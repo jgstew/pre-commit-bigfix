@@ -156,19 +156,24 @@ def test_valid_prefetches_report_nothing():
 @pytest.mark.parametrize(
     ("body", "fragment"),
     [
-        (GOOD_STATEMENT.replace("size:167936", "size:0"), "size is invalid"),
-        (GOOD_STATEMENT.replace(f"sha1:{SHA1}", "sha1:e1652b05"), "sha1 not the"),
+        (GOOD_STATEMENT.replace("size:167936", "size:0"), ("size is invalid",)),
+        # bigfix_prefetch reworded the hash-length reasons in 2.7.0; setup.cfg
+        # allows releases from 1.1.5, so either wording is upstream's reason.
+        (
+            GOOD_STATEMENT.replace(f"sha1:{SHA1}", "sha1:e1652b05"),
+            ("sha1 not the", "sha1 must be exactly 40"),
+        ),
         (
             GOOD_STATEMENT.replace(f"sha256:{SHA256}", "sha256:8d9b5190"),
-            "sha256 not the",
+            ("sha256 not the", "sha256 must be exactly 64"),
         ),
-        (f"prefetch garbage-with-no-fields sha1:{SHA1}", "size is missing"),
+        (f"prefetch garbage-with-no-fields sha1:{SHA1}", ("size is missing",)),
     ],
 )
 def test_invalid_prefetch_is_e400_with_the_reason(body, fragment):
     issues = validator.validate_actionscript(body)
     assert codes(issues) == ["E400"]
-    assert fragment in issues[0][2]
+    assert any(f in issues[0][2] for f in fragment), issues[0][2]
     assert validator.PREFETCH_MARKER in issues[0][2]
 
 
