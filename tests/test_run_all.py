@@ -10,6 +10,7 @@ rename, come through a run unchanged.
 """
 
 import configparser
+import importlib.util
 import io
 import os
 import re
@@ -166,6 +167,13 @@ WRITING_OPTIONS = (
 @pytest.mark.parametrize("hook", run_all.HOOKS, ids=lambda hook: hook.id)
 def test_every_writing_option_is_turned_off(hook, capsys):
     """A hook that offers a way not to write gets it, so a new hook can't slip by."""
+    if (
+        hook.id == "bes-relevance-lint"
+        and importlib.util.find_spec("bigfix_relevance_analyzer") is None
+    ):
+        # below 3.11 the analyzer can't be installed; the hook prints why and
+        # returns 0 without parsing its arguments, so there is no --help
+        pytest.skip("bes-relevance-lint's analyzer needs Python 3.11+")
     with pytest.raises(SystemExit):
         hook.load().main(["--help"])
     help_text = capsys.readouterr().out

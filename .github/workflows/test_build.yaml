@@ -58,9 +58,11 @@ jobs:
       - name: Coverage summary
         if: always() && matrix.py-version == '3.12'
         shell: bash
-        run: >-
-          python -m coverage report --format=markdown --fail-under=0
-          >> "$GITHUB_STEP_SUMMARY"
+        # no .coverage when the run was cancelled before pytest finished
+        run: |
+          if [ -f .coverage ]; then
+            python -m coverage report --format=markdown --fail-under=0 >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Run pytest
         if: matrix.py-version != '3.12'
         shell: bash
