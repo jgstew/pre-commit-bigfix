@@ -157,7 +157,7 @@ def test_valid_prefetches_report_nothing():
     ("body", "fragment"),
     [
         (GOOD_STATEMENT.replace("size:167936", "size:0"), ("size is invalid",)),
-        # bigfix_prefetch reworded the hash-length reasons in 2.7.0; setup.cfg
+        # bigfix_prefetch reworded the hash-length reasons in 1.2.0; setup.cfg
         # allows releases from 1.1.5, so either wording is upstream's reason.
         (
             GOOD_STATEMENT.replace(f"sha1:{SHA1}", "sha1:e1652b05"),
@@ -246,6 +246,37 @@ def test_a_hard_failure_and_a_missing_sha256_are_both_reported():
     issues = validator.validate_actionscript(body)
     assert sorted(codes(issues)) == ["E400", "E401"]
     assert "size is invalid" in {code: message for _l, code, message in issues}["E400"]
+
+
+def test_a_hard_failure_and_a_missing_sha1_in_a_block_are_both_reported():
+    # bigfix_prefetch 2.0.0+ stops at the first hard error, before it would
+    # say sha1 is missing: W402 must not depend on that, any more than E401.
+    body = (
+        GOOD_BLOCK_ITEM.replace("size=167936", "size=0")
+        .replace(f"sha1={SHA1} ", "")
+        .replace(f" sha256={SHA256}", "")
+    )
+    assert sorted(codes(validator.validate_actionscript(body))) == [
+        "E400",
+        "E401",
+        "W402",
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        GOOD_STATEMENT.replace("size:167936", "size:0")
+        .replace(f" sha256:{SHA256}", "")
+        .replace(URL, "http://example.com/sha256sum.exe"),
+        GOOD_STATEMENT.replace("size:167936", "size:0").replace(
+            f" sha256:{SHA256}", " // add sha256 later"
+        ),
+    ],
+    ids=["sha256-in-the-url", "sha256-in-a-comment"],
+)
+def test_sha256_as_text_rather_than_a_field_is_still_missing(body):
+    assert sorted(codes(validator.validate_actionscript(body))) == ["E400", "E401"]
 
 
 def test_line_numbers_are_local_to_the_body():
