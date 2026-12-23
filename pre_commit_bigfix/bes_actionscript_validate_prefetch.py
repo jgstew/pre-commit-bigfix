@@ -324,14 +324,19 @@ def current_unzip_prefetch(line):
     return prefetch_from_dictionary(values, prefetch_type)
 
 
-def _parses(line):
-    """Say whether `parse_prefetch()` recognizes `line` as a prefetch at all."""
+def _parsed_fields(line):
+    """Return `parse_prefetch()`'s fields for `line`, or {} if it is not one.
+
+    Its keys are the same from bigfix_prefetch 1.1.5 on: `prefetch_type` for
+    any line it recognizes, `file_sha1`/`file_sha256` only for real fields.
+    """
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # its warnings are reported elsewhere
         try:
-            return bool(parse_prefetch(line).get("prefetch_type"))
+            parsed = parse_prefetch(line)
         except (AttributeError, TypeError, ValueError):
-            return False
+            return {}
+    return parsed if parsed.get("prefetch_type") else {}
 
 
 def has_sha256(line):
@@ -452,12 +457,13 @@ def validate_prefetch_line(line):
     issues = []
     # a missing sha1 escalates sha256 to mandatory upstream, so the "sha256 is
     # missing" reason can arrive as either a warning or the failure reason.
-    # bigfix_prefetch 2.7.0 stops at the first hard error and no longer says
-    # sha256 is missing then, so a line upstream can parse is checked too:
-    # E401 must not depend on which other defects upstream happened to report.
-    # A line it cannot parse at all stays E400 alone, as before.
+    # From bigfix_prefetch 2.0.0 it stops at the first hard error and no longer
+    # says which hashes are missing then, so the parsed fields are checked too:
+    # E401 and W402 must not depend on which other defects upstream happened
+    # to report. A line it cannot parse at all stays E400 alone, as before.
+    parsed = _parsed_fields(line_to_validate)
     if any(_is_missing(message, "sha256") for message in messages) or (
-        not has_sha256(line) and _parses(line_to_validate)
+        parsed and not parsed.get("file_sha256")
     ):
         issues.append(
             (
@@ -480,7 +486,9 @@ def validate_prefetch_line(line):
                 ),
             )
         )
-    elif any(_is_missing(message, "sha1") for message in messages):
+    elif any(_is_missing(message, "sha1") for message in messages) or (
+        parsed.get("prefetch_type") == "block" and not parsed.get("file_sha1")
+    ):
         issues.append(
             (
                 "W402",
